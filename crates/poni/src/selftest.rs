@@ -317,6 +317,7 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
             | Scene::PrayerOk
             | Scene::PrayerMuhammadiyah
             | Scene::PrayerPickerFollow
+            | Scene::PrayerIqomah
     );
     if !on {
         st.prayer = PrayerState::default();
@@ -356,6 +357,8 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
     });
     st.prayer.clock_shift = match at {
         Some(secs) => site.midnight(today) + secs - st.unix,
+        // Half a minute after Ashar's adzan, its iqomah counting down.
+        None if scene == Scene::PrayerIqomah => ashar + 30 - st.unix,
         None => ashar - 8 * 60 - st.unix,
     };
     st.prayer.handled_until = Some(st.prayer_now());
@@ -517,6 +520,8 @@ enum Scene {
     TaskDuePicker,
     /// Today with Tasks on the calendar: a weekly task marks every week.
     TodayRepeat,
+    /// Half a minute after Ashar's adzan: its iqomah counting down on the closed island.
+    PrayerIqomah,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -582,7 +587,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Press the phone button, scan the code, and the file is on your phone. \
 No cable, no account, nothing to install on the phone.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 67] = [
+const SCENES: [Scene; 68] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -675,6 +680,8 @@ const SCENES: [Scene; 67] = [
     Scene::LyricsBrowse,
     Scene::TaskDuePicker,
     Scene::TodayRepeat,
+    // The iqomah's countdown after an adzan.
+    Scene::PrayerIqomah,
 ];
 
 impl Scene {
@@ -741,6 +748,7 @@ impl Scene {
             Scene::LyricsBrowse => "page-media-lyrics-scrolled".into(),
             Scene::TaskDuePicker => "page-tasks-due-picker".into(),
             Scene::TodayRepeat => "page-today-weekly-task".into(),
+            Scene::PrayerIqomah => "prayer-iqomah".into(),
         }
     }
 
@@ -2742,6 +2750,12 @@ impl SelfTest {
             let at = app.selftest_hit_center(wid("media_lyrics_other"));
             let want = scene == Scene::LyricsOther;
             checks.push(check("wrong-lyrics", at.is_some() == want, format!("the button {}, want it {}", if at.is_some() { "there" } else { "not there" }, if want { "there" } else { "away" })));
+        }
+        if scene == Scene::PrayerIqomah {
+            let line = crate::activities::prayer_line(&app.st).unwrap_or_default();
+            let (mode, _) = app.selftest_mode();
+            let shows = mode == Mode::Activity(crate::activities::Activity::Prayer);
+            checks.push(check("iqomah", shows && line.starts_with("Iqomah in 9:"), format!("{mode:?}: \"{line}\"")));
         }
         if scene == Scene::TaskDuePicker {
             let at = app.selftest_hit_center(crate::ui::wid_n("tasks.pick.quick", 1));

@@ -257,6 +257,9 @@ pub struct PrayerSettings {
     pub sound: PrayerSound,
     /// Minutes before each prayer the island counts down (0 = no countdown).
     pub remind_before_min: u32,
+    /// Minutes from each prayer's adzan to its iqomah, counted down on the
+    /// closed island, in `prayer::Prayer::ALL`'s order (0 = none).
+    pub iqomah_min: [u32; 5],
     /// Pause music that is playing when the adzan starts (it stays paused).
     pub pause_music: bool,
     /// Kemenag's times and calendar, or Muhammadiyah's.
@@ -271,6 +274,7 @@ impl Default for PrayerSettings {
             follow_location: true,
             sound: PrayerSound::Tone,
             remind_before_min: 10,
+            iqomah_min: [10; 5],
             pause_music: true,
             follow: PrayerFollow::Kemenag,
         }
@@ -438,6 +442,9 @@ impl Settings {
         p.long_break_min = p.long_break_min.clamp(1, 120);
         p.long_every = p.long_every.min(12);
         self.prayer.remind_before_min = self.prayer.remind_before_min.min(60);
+        for m in &mut self.prayer.iqomah_min {
+            *m = (*m).min(60);
+        }
         self
     }
 }
@@ -493,6 +500,7 @@ mod tests {
         assert_eq!((s.prayer.place.as_deref(), s.prayer.sound, s.prayer.remind_before_min), (Some("jakarta"), PrayerSound::Adzan, 60));
         assert!(s.prayer.follow_location);
         assert_eq!(s.prayer.follow, PrayerFollow::Kemenag, "settings from before the choice follow Kemenag");
+        assert_eq!(s.prayer.iqomah_min, [10; 5], "settings from before iqomah wait ten minutes");
         let m: Settings = serde_json::from_str(r#"{"prayer":{"follow":"muhammadiyah"}}"#).unwrap();
         assert_eq!(m.prayer.follow, PrayerFollow::Muhammadiyah);
         assert!(serde_json::to_string(&m).unwrap().contains(r#""follow":"muhammadiyah""#));

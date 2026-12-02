@@ -21,7 +21,6 @@ use crate::ui::Ui;
 use poni_core::datetime::fmt_countdown;
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::pomodoro::Phase;
-use poni_core::prayer::Prayer;
 use poni_core::svgpath::Seg;
 use std::cell::Cell;
 
@@ -101,7 +100,7 @@ pub fn is_live(a: Activity, _st: &AppState) -> Option<bool> {
 // every later one fits (the island just retargets on the second frame of
 // its morph). Only the drawing thread touches these.
 thread_local! {
-    static PRAYER_FIT: Cell<Option<(Prayer, f32)>> = const { Cell::new(None) };
+    static PRAYER_FIT: Cell<Option<(&'static str, f32)>> = const { Cell::new(None) };
 }
 
 /// Snap a DIP coordinate to the device-pixel grid (crisp 1-DIP dividers
@@ -193,13 +192,26 @@ fn prayer_style(col: Color) -> TextStyle {
     TextStyle::body().weight(Weight::Semibold).tabular().color(col)
 }
 
-/// The line's slot: the prayer's name and two digits of minutes.
-fn prayer_slot_text(p: Prayer) -> String {
-    format!("{} in 00:00", p.name())
+/// The line's slot: what it counts down to and two digits of minutes.
+fn prayer_slot_text(word: &str) -> String {
+    format!("{word} in 00:00")
+}
+
+/// What the countdown is for, as wide as its line says it: the prayer
+/// coming up (Berbuka is as long as Maghrib), Imsak, or the iqomah after
+/// an adzan.
+fn prayer_word(st: &AppState) -> Option<&'static str> {
+    if st.imsak_due().is_some() {
+        return Some("Imsak");
+    }
+    match prayer_countdown(st) {
+        Some((p, _)) => Some(p.name()),
+        None => st.iqomah_due().map(|_| "Iqomah"),
+    }
 }
 
 fn prayer_w(st: &AppState) -> f32 {
-    let Some(prayer) = prayer_countdown(st).map(|p| p.0).or_else(|| st.imsak_due().map(|_| Prayer::Subuh)) else { return 150.0 };
+    let Some(prayer) = prayer_word(st) else { return 150.0 };
     if let Some((p, w)) = PRAYER_FIT.with(Cell::get) {
         if p == prayer {
             return w;
@@ -227,7 +239,7 @@ pub(crate) fn moon(ui: &mut Ui, c: Point, d: f32, col: Color) {
 }
 
 fn draw_prayer(ui: &mut Ui, st: &AppState, body: Rect) {
-    let Some(prayer) = prayer_countdown(st).map(|p| p.0).or_else(|| st.imsak_due().map(|_| Prayer::Subuh)) else { return };
+    let Some(prayer) = prayer_word(st) else { return };
     let col = st.accent;
     let ts = prayer_style(col);
     let (slot, _) = ui.c.measure(&prayer_slot_text(prayer), &ts, 400.0);

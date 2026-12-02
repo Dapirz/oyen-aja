@@ -771,6 +771,18 @@ impl AppState {
         (now < at && at - now <= before && self.prayer.countdown_ok != Some(at)).then_some(at)
     }
 
+    /// The countdown to iqomah after a prayer's adzan: the prayer and when
+    /// iqomah is (unix), while it's ahead and not put away with OK.
+    pub fn iqomah_due(&self) -> Option<(poni_core::prayer::Prayer, i64)> {
+        if !self.prayer_on() {
+            return None;
+        }
+        let site = self.prayer_site()?;
+        poni_core::prayer::iqomah(&site, self.prayer_now(), &self.settings.prayer.iqomah_min)
+            .filter(|(_, at)| self.prayer.countdown_ok != Some(*at))
+            .map(|(m, at)| (m.prayer, at))
+    }
+
     /// Ramadan mode is on and today is a day of Ramadan.
     pub fn in_ramadan(&self) -> bool {
         self.settings.ramadan_mode
@@ -788,9 +800,15 @@ impl AppState {
             return None;
         }
         let site = self.prayer_site()?;
-        let (m, _) = poni_core::prayer::countdown(&site, self.prayer_now(), self.settings.prayer.remind_before_min)?;
-        self.prayer.countdown_ok = Some(m.at);
-        Some(m)
+        if let Some((m, _)) = poni_core::prayer::countdown(&site, self.prayer_now(), self.settings.prayer.remind_before_min) {
+            self.prayer.countdown_ok = Some(m.at);
+            return Some(m);
+        }
+        // The iqomah's countdown after the adzan goes the same way.
+        if let Some((_, at)) = self.iqomah_due() {
+            self.prayer.countdown_ok = Some(at);
+        }
+        None
     }
 
     /// Show `n` now or, while a full-screen app hides the island (`hidden`), keep

@@ -290,6 +290,8 @@ pub fn sections(st: &AppState) -> Vec<Section> {
 /// What a row changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
+    /// Minutes to iqomah after a prayer, by its place in `Prayer::ALL`.
+    Iqomah(u8),
     Autostart,
     Sounds,
     ShowInCapture,
@@ -770,6 +772,17 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                         item(Key::PrayerCountdown, "Countdown before each prayer", Some("On the closed island"), Ctl::Stepper(countdown)),
                     ],
                 ),
+                Block::Group(
+                    Some("Iqomah countdown after the adzan"),
+                    poni_core::prayer::Prayer::ALL
+                        .iter()
+                        .enumerate()
+                        .map(|(i, pr)| {
+                            let m = p.iqomah_min[i];
+                            item(Key::Iqomah(i as u8), pr.name(), None, Ctl::Stepper(if m == 0 { "Off".to_string() } else { minutes(m) }))
+                        })
+                        .collect(),
+                ),
                 Block::Group(Some("Place"), vec![switch(Key::PrayerFollow, "Follow my location", Some("Windows' location picks the nearest place"), p.follow_location)]),
                 Block::Note("Pick a place by hand on the island's Prayer page."),
             ]
@@ -1011,6 +1024,11 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             _ => return,
         },
         Key::PrayerCountdown => s.prayer.remind_before_min = step_min(s.prayer.remind_before_min, step, 0, 60),
+        Key::Iqomah(i) => {
+            if let Some(m) = s.prayer.iqomah_min.get_mut(usize::from(i)) {
+                *m = step_min(*m, step, 0, 60);
+            }
+        }
         Key::PrayerPause => s.prayer.pause_music = !s.prayer.pause_music,
         Key::PrayerFollow => s.prayer.follow_location = !s.prayer.follow_location,
         Key::PrayerCalendar => match act {

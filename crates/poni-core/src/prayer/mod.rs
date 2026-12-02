@@ -729,6 +729,16 @@ pub fn countdown(site: &Site, utc: i64, before_min: u32) -> Option<(PrayerMoment
     (left <= before_min as i64).then_some((next, left))
 }
 
+/// The iqomah after the prayer whose time has come: that prayer and when
+/// its iqomah is (UTC seconds), while it's still ahead. `minutes` is each
+/// prayer's wait in [`Prayer::ALL`]'s order (0 = no iqomah countdown).
+pub fn iqomah(site: &Site, utc: i64, minutes: &[u32; 5]) -> Option<(PrayerMoment, i64)> {
+    let m = current_prayer(site, utc)?;
+    let wait = minutes[Prayer::ALL.iter().position(|p| *p == m.prayer)?];
+    let at = m.at + i64::from(wait) * 60;
+    (wait > 0 && utc < at).then_some((m, at))
+}
+
 /// What to do about a prayer time that passed at `at`, seen at `now`: on
 /// time (within 2 minutes) it rings; after a sleep or a restart (within 30
 /// minutes) it shows without a sound; later than that it is left alone.

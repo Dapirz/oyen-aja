@@ -152,14 +152,15 @@ pub fn prayer_countdown(st: &AppState) -> Option<(poni_core::prayer::Prayer, i64
 /// The countdown's words: "Dzuhur in 1:59" (minutes and seconds left;
 /// past an hour, "1:02:03").
 pub fn prayer_line(st: &AppState) -> Option<String> {
-    // Ramadan mode: Imsak first, while it's near; Maghrib is Berbuka.
-    let (name, at) = match st.imsak_due() {
-        Some(at) => ("Imsak".to_string(), at),
-        None => {
-            let (prayer, _) = prayer_countdown(st)?;
+    // Ramadan mode: Imsak first, while it's near; Maghrib is Berbuka. After
+    // a prayer's adzan, its iqomah.
+    let (name, at) = match (st.imsak_due(), prayer_countdown(st)) {
+        (Some(at), _) => ("Imsak".to_string(), at),
+        (None, Some((prayer, _))) => {
             let name = if prayer == poni_core::prayer::Prayer::Maghrib && st.in_ramadan() { "Berbuka".to_string() } else { prayer.name().to_string() };
             (name, prayer_countdown_at(st)?)
         }
+        (None, None) => ("Iqomah".to_string(), st.iqomah_due()?.1),
     };
     let left = (at - st.prayer_now()).max(0);
     let clock = if left >= 3600 { format!("{}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60) } else { format!("{}:{:02}", left / 60, left % 60) };
@@ -168,7 +169,7 @@ pub fn prayer_line(st: &AppState) -> Option<String> {
 
 pub fn current_activity(st: &AppState) -> Option<Activity> {
     // The few minutes before a prayer come first: they don't come back.
-    if prayer_countdown(st).is_some() || st.imsak_due().is_some() {
+    if prayer_countdown(st).is_some() || st.imsak_due().is_some() || st.iqomah_due().is_some() {
         return Some(Activity::Prayer);
     }
     // So does a meeting being taken down, and its notes on their way.
@@ -294,6 +295,7 @@ fn prayer_countdown_at(st: &AppState) -> Option<i64> {
     poni_core::prayer::countdown(&site, st.prayer_now(), st.settings.prayer.remind_before_min)
         .filter(|(m, _)| st.prayer.countdown_ok != Some(m.at))
         .map(|(m, _)| m.at)
+        .or_else(|| st.iqomah_due().map(|(_, at)| at))
 }
 
 /// The glow: an orange edge round the island's sides and bottom that
