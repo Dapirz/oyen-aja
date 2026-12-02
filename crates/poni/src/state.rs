@@ -531,6 +531,9 @@ pub struct AppState {
     /// since the list was last looked at (the badge).
     pub recent: std::collections::VecDeque<Recent>,
     pub recent_unseen: u32,
+    /// The Ping add-on's last echo: None before one came back, then its
+    /// round trip in ms or None (lost).
+    pub ping: Option<Option<u32>>,
     /// Apps' logos for the notification card, by AppUserModelID (each
     /// fetched once, the first time that app sends a notification).
     pub notify_logos: std::collections::HashMap<String, crate::gfx::Image>,
@@ -637,6 +640,7 @@ impl AppState {
             microphones: Vec::new(),
             recent: Default::default(),
             recent_unseen: 0,
+            ping: None,
             shelf_thumbs: HashMap::new(),
             ui: PageUiState::default(),
             accent: palette::BLUE,
@@ -711,6 +715,25 @@ impl AppState {
     }
 
     /// The Clipboard add-on is on: its listener runs and its tab shows.
+    /// The Ping add-on is on.
+    pub fn ping_on(&self) -> bool {
+        self.addon(poni_core::addons::PING.id) == AddonStatus::Ready
+    }
+
+    /// What the closed island shows of the Ping add-on: "23 ms", or "– ms"
+    /// when the last echo was lost, in green, yellow or red by how long it
+    /// took; None while it's off or no echo came back yet.
+    pub fn ping_label(&self) -> Option<(String, poni_core::geom::Color)> {
+        use poni_core::geom::palette;
+        if !self.ping_on() {
+            return None;
+        }
+        Some(match self.ping? {
+            Some(ms) => (format!("{ms} ms"), if ms < 60 { palette::GREEN } else if ms < 150 { palette::YELLOW } else { palette::RED }),
+            None => ("\u{2013} ms".to_string(), palette::RED),
+        })
+    }
+
     pub fn clipboard_on(&self) -> bool {
         self.addon(poni_core::addons::CLIPBOARD.id) == AddonStatus::Ready
     }

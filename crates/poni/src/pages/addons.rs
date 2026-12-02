@@ -83,6 +83,7 @@ fn icon(a: &Addon) -> Icon {
         "focus" => Icon::Timer,
         "notifications" => Icon::Bell,
         "notes" => Icon::Notes,
+        "ping" => Icon::Signal,
         _ => Icon::Addons,
     }
 }

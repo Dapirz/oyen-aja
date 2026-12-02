@@ -364,7 +364,8 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
                     Some(ClockBadge::Low(_)) => 34.0,
                     None => 0.0,
                 };
-                Geom::new(base + badge, 30.0, 14.0)
+                let ping = if st.ping_label().is_some() { PING_ROOM } else { 0.0 };
+                Geom::new(base + badge + ping, 30.0, 14.0)
             }
             IdleStyle::Minimal => Geom::new(150.0, 26.0, 12.0),
             IdleStyle::Eyes => Geom::new(118.0, 30.0, 14.0),
@@ -544,10 +545,31 @@ fn snap(ui: &Ui, v: f32) -> f32 {
     (v * s).round() / s
 }
 
+/// The Ping add-on's time beside the closed island's clock: the room the
+/// island grows by, the slot it's set in ("999 ms" fits), and how far in
+/// from the island's round end.
+const PING_ROOM: f32 = 52.0;
+const PING_W: f32 = 44.0;
+const PING_INSET: f32 = 12.0;
+
+/// The ping's time: small, in the colour of how long it took.
+pub(crate) fn ping_style(col: Color) -> TextStyle {
+    TextStyle::footnote().weight(Weight::Semibold).tabular().color(col)
+}
+
 fn draw_idle(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let cy = body.center().y;
     match st.settings.idle_style {
         IdleStyle::Clock | IdleStyle::Status => {
+            // The Ping add-on's time at the right end; the clock in the rest.
+            let body = match st.ping_label() {
+                Some((label, col)) => {
+                    let r = Rect::new(body.right() - PING_INSET - PING_W, body.y, PING_W, body.h);
+                    ui.c.text(&label, r, &ping_style(col).right());
+                    Rect::new(body.x, body.y, (r.x - body.x).max(0.0), body.h)
+                }
+                None => body,
+            };
             let time = fmt_clock(&st.local, st.settings.use_24h);
             let ts = TextStyle::body().weight(Weight::Semibold).tabular();
             let Some(badge) = clock_badge(st) else {

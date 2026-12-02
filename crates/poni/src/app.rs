@@ -411,6 +411,8 @@ pub struct App {
     making_way: bool,
     /// The Clipboard add-on's listener (its own thread; None while it's off).
     clip_listener: Option<services::clipboard::ClipboardHistory>,
+    /// The Ping add-on's thread, while it pings (`sync_ping`).
+    pinger: Option<services::ping::Pinger>,
     /// Text we put on the clipboard ourselves, not to record it again.
     own_clip: Option<String>,
     /// The history's change counter when it was last saved.
@@ -661,6 +663,7 @@ impl App {
             top_windows: Vec::new(),
             making_way: false,
             clip_listener: None,
+            pinger: None,
             own_clip: None,
             clip_saved: 0,
             screen: None,
@@ -748,6 +751,7 @@ impl App {
             if self.st.clipboard_on() {
                 self.clipboard_on();
             }
+            self.sync_ping();
             if self.st.notes_on() {
                 self.notes_restore();
             }
@@ -2046,6 +2050,10 @@ impl App {
                 self.screentime_off();
             }
         }
+        // Ping switched on or off.
+        if self.selftest.is_none() {
+            self.sync_ping();
+        }
         // Clipboard history switched on: its history back and its listener
         // on; off: nothing watches, and the history goes. Its size and its
         // time apply at once.
@@ -2183,6 +2191,12 @@ impl App {
                     self.st.clip.prune(self.st.unix, self.st.settings.clipboard_keep_s);
                     self.st.clip.push(&t, self.st.unix);
                     self.st.ui.clip_flash = None;
+                    self.request_frame();
+                }
+            }
+            AppEvent::Ping(rtt) => {
+                if self.pinger.is_some() && self.st.ping != Some(rtt) {
+                    self.st.ping = Some(rtt);
                     self.request_frame();
                 }
             }
@@ -3091,7 +3105,28 @@ impl App {
     /// The PC was locked or unlocked, or its screen went off or on: the
     /// stretch ends while nobody's there, and the minute's look rests; back,
     /// a stretch starts for what's in front.
+    /// The Ping add-on pings while it's on and someone can see the island
+    /// (not while the session is locked or the display is off); otherwise
+    /// its thread goes, and the island shows no time until the next echo.
+    fn sync_ping(&mut self) {
+        let want = self.st.ping_on() && !self.locked && !self.display_off && self.selftest.is_none();
+        if want && self.pinger.is_none() {
+            match services::ping::Pinger::start(self.sink.clone()) {
+                Ok(p) => {
+                    pinfo!("ping: pinging 8.8.8.8 every second");
+                    self.pinger = Some(p);
+                }
+                Err(e) => pwarn!("ping: no thread to ping on: {e}"),
+            }
+        } else if !want && self.pinger.take().is_some() {
+            pinfo!("ping: stopped");
+            self.st.ping = None;
+            self.request_frame();
+        }
+    }
+
     fn screen_presence(&mut self) {
+        self.sync_ping();
         if self.screen.is_none() {
             return;
         }

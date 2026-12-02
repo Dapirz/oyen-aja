@@ -211,6 +211,18 @@ pub const MEETING_NOTES: Addon = Addon {
     on_by_default: false,
 };
 
+/// Ping: 8.8.8.8's round trip once a second, beside the closed island's
+/// clock. Built in and off until switched on; off, nothing pings.
+pub const PING: Addon = Addon {
+    id: "ping",
+    title: "Ping",
+    blurb: "Pings 8.8.8.8 every second; the time shows by the clock.",
+    mac_blurb: None,
+    tag: "",
+    files: &[],
+    on_by_default: false,
+};
+
 /// Tasks: the Tasks page, a short to-do list. Built in and on until
 /// switched off; off, it has no tab (the list stays saved).
 pub const TASKS: Addon = Addon {
@@ -251,7 +263,7 @@ pub const NOTIFICATIONS: Addon = Addon {
 
 /// Every add-on, in the order the Add-ons page lists them: the built-in
 /// pages first, then the ones that download.
-pub const ALL: [&Addon; 9] = [&TASKS, &FOCUS, &NOTIFICATIONS, &CLIPBOARD, &SCREEN_TIME, &MEETING_NOTES, &SCRIPT_READER, &PRAYER_TIMES, &JAPANESE_READINGS];
+pub const ALL: [&Addon; 10] = [&TASKS, &FOCUS, &NOTIFICATIONS, &CLIPBOARD, &SCREEN_TIME, &MEETING_NOTES, &SCRIPT_READER, &PING, &PRAYER_TIMES, &JAPANESE_READINGS];
 
 /// Whether Japanese readings switch themselves on for a song whose kanji went
 /// unread for want of them (`wants`): only while the person reads
@@ -455,7 +467,7 @@ mod tests {
     fn add_ons_are_listed_in_order_each_with_its_own_id() {
         // The Add-ons page's order: the built-in pages, then the downloads.
         let ids: Vec<&str> = ALL.iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["tasks", "focus", "notifications", "clipboard", "screentime", "notes", "script", "sholat", "ja"]);
+        assert_eq!(ids, ["tasks", "focus", "notifications", "clipboard", "screentime", "notes", "script", "ping", "sholat", "ja"]);
         // The Downloader left the app: a file that switched it on reads as off.
         assert_eq!(Addon::find("downloader"), None);
         for (i, a) in ALL.iter().enumerate() {

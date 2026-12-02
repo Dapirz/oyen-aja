@@ -107,10 +107,21 @@ pub fn draw_media(ui: &mut Ui, st: &mut AppState, body: Rect) {
     activities::art_or_icon(ui, st, art, playing);
     let eq = Rect::new(body.right() - PAD - EQ_W, cy - EQ_H / 2.0, EQ_W, EQ_H);
     activities::equalizer(ui, eq, st.media_accent(), playing, st.now);
-    if st.settings.music_clock {
-        let clock = fmt_clock(&st.local, st.settings.use_24h);
-        let clock_r = Rect::new(art.right() + 8.0, cy - 10.0, (eq.x - art.right() - 16.0).max(0.0), 20.0);
-        ui.c.text(&clock, clock_r, &TextStyle::body().weight(Weight::Semibold).tabular().center());
+    // The clock (if it shows) and the Ping add-on's time, centred between
+    // the art and the bars as one group.
+    let slot = Rect::new(art.right() + 8.0, cy - 10.0, (eq.x - art.right() - 16.0).max(0.0), 20.0);
+    let clock = st.settings.music_clock.then(|| fmt_clock(&st.local, st.settings.use_24h));
+    let clock_st = TextStyle::body().weight(Weight::Semibold).tabular();
+    let ping = st.ping_label();
+    let cw = clock.as_ref().map_or(0.0, |c| ui.c.measure(c, &clock_st, 400.0).0);
+    let pw = ping.as_ref().map_or(0.0, |(p, col)| ui.c.measure(p, &activities::ping_style(*col), 200.0).0);
+    let gap = if clock.is_some() && ping.is_some() { 8.0 } else { 0.0 };
+    let x0 = slot.center().x - (cw + gap + pw) / 2.0;
+    if let Some(c) = &clock {
+        ui.c.text(c, Rect::new(x0, slot.y, cw + 2.0, slot.h), &clock_st);
+    }
+    if let Some((p, col)) = &ping {
+        ui.c.text(p, Rect::new(x0 + cw + gap, slot.y, pw + 2.0, slot.h), &activities::ping_style(*col));
     }
     // Row two: the line being sung, or the song.
     let row_y = body.y + if reads { ROW2_Y_READS } else { ROW2_Y };

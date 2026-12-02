@@ -528,6 +528,10 @@ enum Scene {
     IqomahMusic,
     /// ...and a message comes in: its card takes the countdown's row for a while.
     IqomahMessage,
+    /// The Ping add-on on: "23 ms" beside the idle clock...
+    PingIdle,
+    /// ...and beside the clock while a song plays (the two-row island).
+    PingMusic,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -593,7 +597,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Press the phone button, scan the code, and the file is on your phone. \
 No cable, no account, nothing to install on the phone.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 70] = [
+const SCENES: [Scene; 72] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -691,6 +695,9 @@ const SCENES: [Scene; 70] = [
     Scene::PrayerIqomah,
     Scene::IqomahMusic,
     Scene::IqomahMessage,
+    // The Ping add-on's time on the closed island, at rest and over a song.
+    Scene::PingIdle,
+    Scene::PingMusic,
 ];
 
 impl Scene {
@@ -760,6 +767,8 @@ impl Scene {
             Scene::PrayerIqomah => "prayer-iqomah".into(),
             Scene::IqomahMusic => "prayer-iqomah-music".into(),
             Scene::IqomahMessage => "prayer-iqomah-message".into(),
+            Scene::PingIdle => "ping-idle".into(),
+            Scene::PingMusic => "ping-music".into(),
         }
     }
 
@@ -792,7 +801,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -2256,6 +2265,10 @@ impl SelfTest {
             _ => AddonStatus::Off,
         };
         st.addons.insert(JAPANESE_READINGS.id, ja);
+        // The Ping add-on: on, with an echo back, in its two scenes only.
+        let ping = matches!(scene, Scene::PingIdle | Scene::PingMusic);
+        st.addons.insert(poni_core::addons::PING.id, if ping { AddonStatus::Ready } else { AddonStatus::Off });
+        st.ping = ping.then_some(Some(23));
         // Script reader: on for the Script page's scenes, off (no tab) elsewhere.
         let script = scene.page() == Some(PageKind::Script);
         st.addons.insert(SCRIPT_READER.id, if script { AddonStatus::Ready } else { AddonStatus::Off });
@@ -2775,6 +2788,10 @@ impl SelfTest {
             let (mode, _) = app.selftest_mode();
             let shows = mode == Mode::Activity(crate::activities::Activity::Prayer);
             checks.push(check("iqomah", shows && line.starts_with("Iqomah in 9:"), format!("{mode:?}: \"{line}\"")));
+        }
+        if matches!(scene, Scene::PingIdle | Scene::PingMusic) {
+            let label = app.st.ping_label().map(|(l, _)| l).unwrap_or_default();
+            checks.push(check("ping", label == "23 ms", format!("\"{label}\"")));
         }
         if scene == Scene::TaskDuePicker {
             let at = app.selftest_hit_center(crate::ui::wid_n("tasks.pick.quick", 1));
