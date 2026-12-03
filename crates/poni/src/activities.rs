@@ -168,11 +168,18 @@ pub fn prayer_line(st: &AppState) -> Option<String> {
 }
 
 pub fn current_activity(st: &AppState) -> Option<Activity> {
-    // The few minutes before a prayer come first: they don't come back.
+    // The few minutes before a prayer (or Imsak, or an iqomah) come first:
+    // they don't come back. What else runs stays above their row
+    // (`prayer_top`).
     if prayer_countdown(st).is_some() || st.imsak_due().is_some() || st.iqomah_due().is_some() {
         return Some(Activity::Prayer);
     }
-    // So does a meeting being taken down, and its notes on their way.
+    other_activity(st)
+}
+
+/// What rests on the closed island besides a prayer countdown.
+fn other_activity(st: &AppState) -> Option<Activity> {
+    // A meeting being taken down, and its notes on their way.
     if st.notes.live() && st.notes_on() {
         return Some(Activity::Notes);
     }
@@ -259,7 +266,6 @@ thread_local! {
 pub fn stacks(m: &Mode, st: &AppState) -> bool {
     let top = match m {
         Mode::Notice => !notice_card(st),
-        Mode::Activity(Activity::Prayer) => true,
         // Volume and brightness too, as Poni stacks them over the music.
         Mode::Hud(HudTag::Volume | HudTag::Brightness) => true,
         _ => false,
@@ -388,7 +394,12 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
             Geom::new(if long { 112.0 } else { 96.0 }, 32.0, 15.0)
         }
         Mode::Activity(Activity::MediaTimer) => Geom::new(132.0, 32.0, 15.0),
-        Mode::Activity(Activity::Prayer) => Geom::new(PRAYER_W, 32.0, 15.0),
+        // Under what else runs, as a row like a notification's card;
+        // alone, a pill of its own.
+        Mode::Activity(Activity::Prayer) => match prayer_top(st) {
+            Some((_, g)) => Geom::new(g.w.max(PRAYER_W + 2.0 * CARD_INSET), g.h + PRAYER_ROW_H + CARD_INSET, 24.0),
+            None => Geom::new(PRAYER_W, 32.0, 15.0),
+        },
         Mode::Activity(Activity::Notes) => Geom::new(notes_w(st), 32.0, 15.0),
         Mode::Hud(HudTag::Volume) => Geom::new(316.0, 40.0, 19.0),
         Mode::Hud(HudTag::Charging) | Mode::Hud(HudTag::LowBattery) => Geom::new(300.0, 40.0, 19.0),
@@ -426,6 +437,10 @@ pub fn is_live(m: &Mode, st: &AppState) -> bool {
     // A notification card: what rests above it keeps moving.
     if *m == Mode::Notice {
         return card_live(st);
+    }
+    // So does what runs above a prayer countdown's row.
+    if *m == Mode::Activity(Activity::Prayer) {
+        return prayer_top(st).is_some_and(|(top, _)| is_live(&top, st));
     }
     let Some(media) = st.media.as_ref() else { return false };
     match m {
@@ -472,9 +487,13 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
     if let Some(t) = crate::pill::next_wake(m, st) {
         consider(t);
     }
-    // The prayer countdown's seconds: the next one.
+    // The prayer countdown's seconds: the next one; and what changes on
+    // its own above its row.
     if *m == Mode::Activity(Activity::Prayer) {
         consider(now + 1.0 - (now.fract()).min(0.99));
+        if let Some(t) = prayer_top(st).and_then(|(top, _)| next_wake(&top, st)) {
+            consider(t);
+        }
     }
     // The meeting's time moves on each second while it records.
     if *m == Mode::Activity(Activity::Notes) {
@@ -503,6 +522,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     let top = if stacked { Rect::new(body.x, body.y, body.w, (body.h - STACK_ROW).max(0.0)) } else { body };
     match m {
         Mode::Idle => draw_idle(ui, st, body),
+        Mode::Activity(Activity::Prayer) if prayer_top(st).is_some() => draw_prayer_stacked(ui, st, body),
         Mode::Activity(a) => draw_activity(ui, st, *a, top),
         Mode::Hud(_) => draw_hud(ui, st, top),
         Mode::Notice => draw_notice(ui, st, top),
@@ -944,9 +964,39 @@ const CARD_LOGO: f32 = 40.0;
 
 /// What rests above the card, and how tall it is (None: nothing shows at rest).
 fn card_top(st: &AppState) -> Option<(Mode, Geom)> {
-    let rest = resting_mode(st);
+    // A prayer countdown gives its row to the card for as long as it shows,
+    // and comes back after it.
+    let rest = match resting_mode(st) {
+        Mode::Activity(Activity::Prayer) => other_activity(st).map_or(Mode::Idle, Mode::Activity),
+        r => r,
+    };
     let empty = rest == Mode::Idle && matches!(st.settings.idle_style, IdleStyle::Hidden | IdleStyle::Minimal);
     (!empty).then(|| (rest, base_geom(&rest, st)))
+}
+
+/// The prayer countdown's row: as tall as its own pill.
+const PRAYER_ROW_H: f32 = 32.0;
+
+/// What runs above a prayer countdown's row (music, the timer, a meeting
+/// being recorded), and how big it is on its own; None when nothing else
+/// runs (the countdown is a pill of its own), and in the Pill theme, which
+/// draws the countdown its own way.
+fn prayer_top(st: &AppState) -> Option<(Mode, Geom)> {
+    if crate::pill::on(st.settings.theme) {
+        return None;
+    }
+    let top = Mode::Activity(other_activity(st)?);
+    Some((top, base_geom(&top, st)))
+}
+
+/// What else runs, then the countdown's row under it: the moon, the words
+/// and OK on a card like a notification's.
+fn draw_prayer_stacked(ui: &mut Ui, st: &mut AppState, body: Rect) {
+    let Some((top, g)) = prayer_top(st) else { return };
+    draw(ui, st, &top, Rect::new(body.x, body.y, body.w, g.h));
+    let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, PRAYER_ROW_H);
+    ui.c.fill_rrect(row, row.h / 2.0, Color::rgba(0.12, 0.12, 0.12, 0.95));
+    draw_activity(ui, st, Activity::Prayer, row);
 }
 
 fn card_geom(st: &AppState) -> Geom {

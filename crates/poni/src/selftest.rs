@@ -283,7 +283,7 @@ fn seed_notifications(st: &mut AppState, scene: Scene) {
     st.notify_access = match scene {
         Scene::NotifyAsk => NotifyAccess::Ask,
         Scene::NotifyNoPackage => NotifyAccess::NoPackage,
-        Scene::Page(PageKind::Notifications) | Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic => NotifyAccess::Allowed,
+        Scene::Page(PageKind::Notifications) | Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage => NotifyAccess::Allowed,
         _ => NotifyAccess::Unknown,
     };
     let n = &mut st.settings.notifications;
@@ -318,6 +318,8 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
             | Scene::PrayerMuhammadiyah
             | Scene::PrayerPickerFollow
             | Scene::PrayerIqomah
+            | Scene::IqomahMusic
+            | Scene::IqomahMessage
     );
     if !on {
         st.prayer = PrayerState::default();
@@ -358,7 +360,7 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
     st.prayer.clock_shift = match at {
         Some(secs) => site.midnight(today) + secs - st.unix,
         // Half a minute after Ashar's adzan, its iqomah counting down.
-        None if scene == Scene::PrayerIqomah => ashar + 30 - st.unix,
+        None if matches!(scene, Scene::PrayerIqomah | Scene::IqomahMusic | Scene::IqomahMessage) => ashar + 30 - st.unix,
         None => ashar - 8 * 60 - st.unix,
     };
     st.prayer.handled_until = Some(st.prayer_now());
@@ -522,6 +524,10 @@ enum Scene {
     TodayRepeat,
     /// Half a minute after Ashar's adzan: its iqomah counting down on the closed island.
     PrayerIqomah,
+    /// ...while a song plays: the song on top, the countdown's row under it.
+    IqomahMusic,
+    /// ...and a message comes in: its card takes the countdown's row for a while.
+    IqomahMessage,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -587,7 +593,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Press the phone button, scan the code, and the file is on your phone. \
 No cable, no account, nothing to install on the phone.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 68] = [
+const SCENES: [Scene; 70] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -680,8 +686,11 @@ const SCENES: [Scene; 68] = [
     Scene::LyricsBrowse,
     Scene::TaskDuePicker,
     Scene::TodayRepeat,
-    // The iqomah's countdown after an adzan.
+    // The iqomah's countdown after an adzan: alone, under a song, and a
+    // message's card in its row's place.
     Scene::PrayerIqomah,
+    Scene::IqomahMusic,
+    Scene::IqomahMessage,
 ];
 
 impl Scene {
@@ -749,6 +758,8 @@ impl Scene {
             Scene::TaskDuePicker => "page-tasks-due-picker".into(),
             Scene::TodayRepeat => "page-today-weekly-task".into(),
             Scene::PrayerIqomah => "prayer-iqomah".into(),
+            Scene::IqomahMusic => "prayer-iqomah-music".into(),
+            Scene::IqomahMessage => "prayer-iqomah-message".into(),
         }
     }
 
@@ -781,7 +792,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -2225,7 +2236,7 @@ impl SelfTest {
                 reveal: None,
                 also: Some(InlineAction::Snooze),
             }),
-            Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic => {
+            Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage => {
                 let choices = NotificationSettings { text: scene != Scene::MessageHidden, ..Default::default() };
                 crate::pages::notifications::message_notice(&sample_message(), &choices, st.accent, now).map(|n| Notice { until, ..n })
             }
@@ -2251,7 +2262,7 @@ impl SelfTest {
         // Notifications (on by default, but only in the Store copy: the self-test
         // runs the download): as the Store copy for its page, its notices and
         // the Settings scene with its chip.
-        st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::SettingsTabsStore);
+        st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::SettingsTabsStore);
         // The PC's own clock (a Diorama run holds its own after this).
         clock::hold_local(None);
         seed_notifications(st, scene);
@@ -2750,6 +2761,14 @@ impl SelfTest {
             let at = app.selftest_hit_center(wid("media_lyrics_other"));
             let want = scene == Scene::LyricsOther;
             checks.push(check("wrong-lyrics", at.is_some() == want, format!("the button {}, want it {}", if at.is_some() { "there" } else { "not there" }, if want { "there" } else { "away" })));
+        }
+        if scene == Scene::IqomahMusic {
+            // The song above, the countdown's row under it (a pill alone in the Pill theme).
+            let (mode, _) = app.selftest_mode();
+            let line = crate::activities::prayer_line(&app.st).unwrap_or_default();
+            let body = app.island_body();
+            let stacked = crate::pill::on(app.st.settings.theme) || body.h > 60.0;
+            checks.push(check("iqomah-under-song", mode == Mode::Activity(crate::activities::Activity::Prayer) && line.starts_with("Iqomah in 9:") && stacked, format!("{mode:?}, {:.0}x{:.0} DIP: \"{line}\"", body.w, body.h)));
         }
         if scene == Scene::PrayerIqomah {
             let line = crate::activities::prayer_line(&app.st).unwrap_or_default();
