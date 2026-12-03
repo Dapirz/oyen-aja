@@ -739,6 +739,20 @@ pub fn iqomah(site: &Site, utc: i64, minutes: &[u32; 5]) -> Option<(PrayerMoment
     (wait > 0 && utc < at).then_some((m, at))
 }
 
+/// Every iqomah in (`from`, `to`], oldest first: its prayer and its time
+/// (UTC seconds); `minutes` as for [`iqomah`].
+pub fn iqomahs_between(site: &Site, from: i64, to: i64, minutes: &[u32; 5]) -> Vec<(PrayerMoment, i64)> {
+    // An iqomah comes at most an hour after its prayer.
+    prayers_between(site, from - 3600, to)
+        .into_iter()
+        .filter_map(|m| {
+            let wait = minutes[Prayer::ALL.iter().position(|p| *p == m.prayer)?];
+            let at = m.at + i64::from(wait) * 60;
+            (wait > 0 && at > from && at <= to).then_some((m, at))
+        })
+        .collect()
+}
+
 /// What to do about a prayer time that passed at `at`, seen at `now`: on
 /// time (within 2 minutes) it rings; after a sleep or a restart (within 30
 /// minutes) it shows without a sound; later than that it is left alone.

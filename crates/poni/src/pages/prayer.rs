@@ -627,6 +627,11 @@ pub fn moment_title(p: Prayer) -> String {
     format!("It's time for {}", p.name())
 }
 
+/// The notice when a prayer's iqomah comes.
+pub fn iqomah_title(p: Prayer) -> String {
+    format!("Iqomah {}", p.name())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

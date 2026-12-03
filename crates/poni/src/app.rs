@@ -4326,6 +4326,32 @@ impl App {
                 Due::Skip => {}
             }
         }
+        // Each iqomah as its countdown ends, as a prayer's time does.
+        for (m, at) in poni_core::prayer::iqomahs_between(&site, from, now, &self.st.settings.prayer.iqomah_min) {
+            match poni_core::prayer::due(at, now) {
+                Due::Ring => self.iqomah_moment(m, at, true),
+                Due::Quiet => self.iqomah_moment(m, at, false),
+                Due::Skip => {}
+            }
+        }
+    }
+
+    /// An iqomah's time came (its countdown ended): the island says so with
+    /// the tone, whichever sound the prayers have (the adzan isn't played
+    /// again), unless that's Silent. Quiet when it's late or a full-screen app
+    /// hides the island.
+    fn iqomah_moment(&mut self, m: PrayerMoment, at: i64, ring: bool) {
+        let Some(site) = self.st.prayer_site() else { return };
+        let place = self.st.prayer.place.as_ref().map_or(String::new(), |p| p.label.clone());
+        let quiet = !ring || self.fullscreen_hidden || self.st.settings.prayer.sound == PrayerSound::Silent;
+        if !quiet {
+            self.st.cmd(Command::Play(crate::commands::Sound::Chime));
+        }
+        let title = pages::prayer::iqomah_title(m.prayer);
+        let subtitle = format!("{} \u{b7} {place}", site.hhmm(at));
+        self.st.notify(Icon::Moon, self.st.accent, title, subtitle, 60.0, Some(NoticeAction::OpenPage(PageKind::Prayer)));
+        self.st.ui.glow_until = self.st.now + activities::GLOW_S;
+        pinfo!("prayer: iqomah {} at {}{}", m.prayer.name(), site.hhmm(at), if quiet { ", quietly" } else { "" });
     }
 
     /// A prayer's time came: the island says so and plays the chosen sound.

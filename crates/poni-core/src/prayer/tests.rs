@@ -239,6 +239,22 @@ fn isya_lasts_until_the_next_subuh_across_midnight() {
 }
 
 #[test]
+fn each_iqomah_comes_once_when_its_minute_comes() {
+    let s = jakarta();
+    let ashar = at(&s, "2026-10-24", "14:51");
+    let ten = [10; 5];
+    // The minute it comes, once; not the minute before or after.
+    let got: Vec<_> = iqomahs_between(&s, ashar + 540, ashar + 600, &ten).into_iter().map(|(m, at)| (m.prayer, at)).collect();
+    assert_eq!(got, [(Prayer::Ashar, ashar + 600)]);
+    assert!(iqomahs_between(&s, ashar + 480, ashar + 540, &ten).is_empty());
+    assert!(iqomahs_between(&s, ashar + 600, ashar + 660, &ten).is_empty());
+    // A whole day: five, in order; none for a prayer set to 0.
+    let day: Vec<_> = iqomahs_between(&s, ashar - 86_400, ashar, &[10, 10, 0, 10, 10]).into_iter().map(|(m, _)| m.prayer).collect();
+    assert_eq!(day.len(), 4);
+    assert!(!day.contains(&Prayer::Ashar));
+}
+
+#[test]
 fn iqomah_counts_down_after_each_prayer() {
     let s = jakarta();
     let ashar = at(&s, "2026-10-24", "14:51");
