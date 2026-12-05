@@ -260,10 +260,19 @@ pub struct PrayerSettings {
     /// Minutes from each prayer's adzan to its iqomah, counted down on the
     /// closed island, in `prayer::Prayer::ALL`'s order (0 = none).
     pub iqomah_min: [u32; 5],
+    /// Count down to Dzuhur's iqomah on Fridays too (off: Jumat has none).
+    pub iqomah_friday: bool,
     /// Pause music that is playing when the adzan starts (it stays paused).
     pub pause_music: bool,
     /// Kemenag's times and calendar, or Muhammadiyah's.
     pub follow: PrayerFollow,
+}
+
+impl PrayerSettings {
+    /// Each prayer's wait for its iqomah, as `prayer` counts it.
+    pub fn iqomah_wait(&self) -> crate::prayer::IqomahWait {
+        crate::prayer::IqomahWait { minutes: self.iqomah_min, friday: self.iqomah_friday }
+    }
 }
 
 impl Default for PrayerSettings {
@@ -275,6 +284,7 @@ impl Default for PrayerSettings {
             sound: PrayerSound::Tone,
             remind_before_min: 10,
             iqomah_min: [10; 5],
+            iqomah_friday: false,
             pause_music: true,
             follow: PrayerFollow::Kemenag,
         }

@@ -801,7 +801,7 @@ impl AppState {
             return None;
         }
         let site = self.prayer_site()?;
-        poni_core::prayer::iqomah(&site, self.prayer_now(), &self.settings.prayer.iqomah_min)
+        poni_core::prayer::iqomah(&site, self.prayer_now(), &self.settings.prayer.iqomah_wait())
             .filter(|(_, at)| self.prayer.countdown_ok != Some(*at))
             .map(|(m, at)| (m.prayer, at))
     }

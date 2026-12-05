@@ -292,6 +292,7 @@ pub fn sections(st: &AppState) -> Vec<Section> {
 pub enum Key {
     /// Minutes to iqomah after a prayer, by its place in `Prayer::ALL`.
     Iqomah(u8),
+    IqomahFriday,
     Autostart,
     Sounds,
     ShowInCapture,
@@ -781,6 +782,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                             let m = p.iqomah_min[i];
                             item(Key::Iqomah(i as u8), pr.name(), None, Ctl::Stepper(if m == 0 { "Off".to_string() } else { minutes(m) }))
                         })
+                        .chain(std::iter::once(switch(Key::IqomahFriday, "Dzuhur on Fridays", Some("Off: Jumat has no countdown"), p.iqomah_friday)))
                         .collect(),
                 ),
                 Block::Group(Some("Place"), vec![switch(Key::PrayerFollow, "Follow my location", Some("Windows' location picks the nearest place"), p.follow_location)]),
@@ -1029,6 +1031,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
                 *m = step_min(*m, step, 0, 60);
             }
         }
+        Key::IqomahFriday => s.prayer.iqomah_friday = !s.prayer.iqomah_friday,
         Key::PrayerPause => s.prayer.pause_music = !s.prayer.pause_music,
         Key::PrayerFollow => s.prayer.follow_location = !s.prayer.follow_location,
         Key::PrayerCalendar => match act {

@@ -4327,7 +4327,7 @@ impl App {
             }
         }
         // Each iqomah as its countdown ends, as a prayer's time does.
-        for (m, at) in poni_core::prayer::iqomahs_between(&site, from, now, &self.st.settings.prayer.iqomah_min) {
+        for (m, at) in poni_core::prayer::iqomahs_between(&site, from, now, &self.st.settings.prayer.iqomah_wait()) {
             match poni_core::prayer::due(at, now) {
                 Due::Ring => self.iqomah_moment(m, at, true),
                 Due::Quiet => self.iqomah_moment(m, at, false),

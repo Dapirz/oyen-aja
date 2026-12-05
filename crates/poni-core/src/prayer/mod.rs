@@ -729,26 +729,45 @@ pub fn countdown(site: &Site, utc: i64, before_min: u32) -> Option<(PrayerMoment
     (left <= before_min as i64).then_some((next, left))
 }
 
+/// How long each prayer waits for its iqomah.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IqomahWait {
+    /// Minutes, in [`Prayer::ALL`]'s order (0 = no iqomah countdown).
+    pub minutes: [u32; 5],
+    /// Dzuhur on a Friday counts down too. Off, Friday's Dzuhur has none:
+    /// it's Jumat, with the khutbah, not a countdown.
+    pub friday: bool,
+}
+
+impl IqomahWait {
+    /// Minutes from `m`'s adzan to its iqomah (0 = none).
+    pub fn after(&self, m: &PrayerMoment) -> u32 {
+        if m.prayer == Prayer::Dzuhur && !self.friday && crate::datetime::weekday_from_days(m.day) == 5 {
+            return 0;
+        }
+        Prayer::ALL.iter().position(|p| *p == m.prayer).map_or(0, |i| self.minutes[i])
+    }
+}
+
 /// The iqomah after the prayer whose time has come: that prayer and when
-/// its iqomah is (UTC seconds), while it's still ahead. `minutes` is each
-/// prayer's wait in [`Prayer::ALL`]'s order (0 = no iqomah countdown).
-pub fn iqomah(site: &Site, utc: i64, minutes: &[u32; 5]) -> Option<(PrayerMoment, i64)> {
+/// its iqomah is (UTC seconds), while it's still ahead.
+pub fn iqomah(site: &Site, utc: i64, wait: &IqomahWait) -> Option<(PrayerMoment, i64)> {
     let m = current_prayer(site, utc)?;
-    let wait = minutes[Prayer::ALL.iter().position(|p| *p == m.prayer)?];
-    let at = m.at + i64::from(wait) * 60;
-    (wait > 0 && utc < at).then_some((m, at))
+    let min = wait.after(&m);
+    let at = m.at + i64::from(min) * 60;
+    (min > 0 && utc < at).then_some((m, at))
 }
 
 /// Every iqomah in (`from`, `to`], oldest first: its prayer and its time
-/// (UTC seconds); `minutes` as for [`iqomah`].
-pub fn iqomahs_between(site: &Site, from: i64, to: i64, minutes: &[u32; 5]) -> Vec<(PrayerMoment, i64)> {
+/// (UTC seconds).
+pub fn iqomahs_between(site: &Site, from: i64, to: i64, wait: &IqomahWait) -> Vec<(PrayerMoment, i64)> {
     // An iqomah comes at most an hour after its prayer.
     prayers_between(site, from - 3600, to)
         .into_iter()
         .filter_map(|m| {
-            let wait = minutes[Prayer::ALL.iter().position(|p| *p == m.prayer)?];
-            let at = m.at + i64::from(wait) * 60;
-            (wait > 0 && at > from && at <= to).then_some((m, at))
+            let min = wait.after(&m);
+            let at = m.at + i64::from(min) * 60;
+            (min > 0 && at > from && at <= to).then_some((m, at))
         })
         .collect()
 }

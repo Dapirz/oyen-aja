@@ -242,30 +242,48 @@ fn isya_lasts_until_the_next_subuh_across_midnight() {
 fn each_iqomah_comes_once_when_its_minute_comes() {
     let s = jakarta();
     let ashar = at(&s, "2026-10-24", "14:51");
-    let ten = [10; 5];
+    let ten = IqomahWait { minutes: [10; 5], friday: true };
     // The minute it comes, once; not the minute before or after.
     let got: Vec<_> = iqomahs_between(&s, ashar + 540, ashar + 600, &ten).into_iter().map(|(m, at)| (m.prayer, at)).collect();
     assert_eq!(got, [(Prayer::Ashar, ashar + 600)]);
     assert!(iqomahs_between(&s, ashar + 480, ashar + 540, &ten).is_empty());
     assert!(iqomahs_between(&s, ashar + 600, ashar + 660, &ten).is_empty());
     // A whole day: five, in order; none for a prayer set to 0.
-    let day: Vec<_> = iqomahs_between(&s, ashar - 86_400, ashar, &[10, 10, 0, 10, 10]).into_iter().map(|(m, _)| m.prayer).collect();
+    let day: Vec<_> = iqomahs_between(&s, ashar - 86_400, ashar, &IqomahWait { minutes: [10, 10, 0, 10, 10], friday: true }).into_iter().map(|(m, _)| m.prayer).collect();
     assert_eq!(day.len(), 4);
     assert!(!day.contains(&Prayer::Ashar));
+}
+
+#[test]
+fn fridays_dzuhur_has_no_iqomah_unless_asked() {
+    let s = jakarta();
+    // 2026-10-23 is a Friday.
+    assert_eq!(crate::datetime::weekday_from_days(parse_day("2026-10-23")), 5);
+    let dzuhur = at(&s, "2026-10-23", "11:40");
+    let friday_off = IqomahWait { minutes: [10; 5], friday: false };
+    let mut on = friday_off;
+    on.friday = true;
+    assert!(iqomah(&s, dzuhur + 60, &friday_off).is_none());
+    assert!(iqomah(&s, dzuhur + 60, &on).is_some());
+    // Only Dzuhur, only on Fridays.
+    let day: Vec<_> = iqomahs_between(&s, dzuhur - 6 * 3600, dzuhur + 18 * 3600, &friday_off).into_iter().map(|(m, _)| m.prayer).collect();
+    assert!(!day.contains(&Prayer::Dzuhur) && day.contains(&Prayer::Ashar));
+    let saturday = at(&s, "2026-10-24", "11:40");
+    assert!(iqomah(&s, saturday + 60, &friday_off).is_some_and(|(m, _)| m.prayer == Prayer::Dzuhur));
 }
 
 #[test]
 fn iqomah_counts_down_after_each_prayer() {
     let s = jakarta();
     let ashar = at(&s, "2026-10-24", "14:51");
-    let ten = [10; 5];
+    let ten = IqomahWait { minutes: [10; 5], friday: true };
     // From the adzan until ten minutes after it.
     assert_eq!(iqomah(&s, ashar, &ten).map(|(m, at)| (m.prayer, at)), Some((Prayer::Ashar, ashar + 600)));
     assert_eq!(iqomah(&s, ashar + 599, &ten).map(|(_, at)| at), Some(ashar + 600));
     assert!(iqomah(&s, ashar + 600, &ten).is_none());
     assert!(iqomah(&s, ashar - 1, &ten).map(|(m, _)| m.prayer) != Some(Prayer::Ashar));
     // Each prayer its own wait; 0 is none.
-    let mine = [15, 10, 0, 7, 10];
+    let mine = IqomahWait { minutes: [15, 10, 0, 7, 10], friday: true };
     assert!(iqomah(&s, ashar + 60, &mine).is_none());
     let maghrib = prayers_between(&s, ashar, ashar + 6 * 3600).into_iter().find(|m| m.prayer == Prayer::Maghrib).unwrap().at;
     assert_eq!(iqomah(&s, maghrib + 60, &mine).map(|(_, at)| at), Some(maghrib + 7 * 60));
