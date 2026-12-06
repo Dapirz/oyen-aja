@@ -122,6 +122,7 @@ pub fn draw_media(ui: &mut Ui, st: &mut AppState, body: Rect) {
     }
     if let Some((p, col)) = &ping {
         ui.c.text(p, Rect::new(x0 + cw + gap, slot.y, pw + 2.0, slot.h), &activities::ping_style(*col));
+        activities::ping_spot(ui, Rect::new(x0 + cw + gap, slot.y, pw + 2.0, slot.h));
     }
     // Row two: the line being sung, or the song.
     let row_y = body.y + if reads { ROW2_Y_READS } else { ROW2_Y };

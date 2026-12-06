@@ -532,6 +532,8 @@ enum Scene {
     PingIdle,
     /// ...and beside the clock while a song plays (the two-row island).
     PingMusic,
+    /// The pointer resting on it: the last minute's graph under the clock.
+    PingGraph,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -597,7 +599,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Press the phone button, scan the code, and the file is on your phone. \
 No cable, no account, nothing to install on the phone.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 72] = [
+const SCENES: [Scene; 73] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -698,6 +700,7 @@ const SCENES: [Scene; 72] = [
     // The Ping add-on's time on the closed island, at rest and over a song.
     Scene::PingIdle,
     Scene::PingMusic,
+    Scene::PingGraph,
 ];
 
 impl Scene {
@@ -769,6 +772,7 @@ impl Scene {
             Scene::IqomahMessage => "prayer-iqomah-message".into(),
             Scene::PingIdle => "ping-idle".into(),
             Scene::PingMusic => "ping-music".into(),
+            Scene::PingGraph => "ping-graph".into(),
         }
     }
 
@@ -2266,9 +2270,20 @@ impl SelfTest {
         };
         st.addons.insert(JAPANESE_READINGS.id, ja);
         // The Ping add-on: on, with an echo back, in its two scenes only.
-        let ping = matches!(scene, Scene::PingIdle | Scene::PingMusic);
+        let ping = matches!(scene, Scene::PingIdle | Scene::PingMusic | Scene::PingGraph);
         st.addons.insert(poni_core::addons::PING.id, if ping { AddonStatus::Ready } else { AddonStatus::Off });
         st.ping = ping.then_some(Some(23));
+        // The graph: a minute of echoes, a slow patch and two lost.
+        st.ui.ping_graph = scene == Scene::PingGraph;
+        st.ping_history = if scene == Scene::PingGraph {
+            (0..60u32).map(|i| match i {
+                20 | 21 => None,
+                30..=34 => Some(140 + i),
+                _ => Some(18 + (i * 7) % 13),
+            }).collect()
+        } else {
+            Default::default()
+        };
         // Script reader: on for the Script page's scenes, off (no tab) elsewhere.
         let script = scene.page() == Some(PageKind::Script);
         st.addons.insert(SCRIPT_READER.id, if script { AddonStatus::Ready } else { AddonStatus::Off });
@@ -2742,6 +2757,10 @@ impl SelfTest {
                 if crate::pill::diorama::ping_room(&app.st) > 0.0 {
                     checks.retain(|c| c.name != "diorama-capsule");
                 }
+                // And with the graph under it, the island is taller than it.
+                if app.st.ui.ping_graph {
+                    checks.retain(|c| c.name != "diorama-size");
+                }
                 // Nothing runs at rest: once painted, the picture waits for
                 // the minute tick. Only the rolling ball asks for frames.
                 checks.push(check(
@@ -2799,7 +2818,14 @@ impl SelfTest {
             let shows = mode == Mode::Activity(crate::activities::Activity::Prayer);
             checks.push(check("iqomah", shows && line.starts_with("Iqomah in 9:"), format!("{mode:?}: \"{line}\"")));
         }
-        if matches!(scene, Scene::PingIdle | Scene::PingMusic) {
+        if scene == Scene::PingGraph {
+            // Under the clock, the island taller by the graph; resting there doesn't open it.
+            let body = app.island_body();
+            let stats = app.st.ping_stats();
+            let on = app.selftest_hit_center(wid(crate::activities::PING_ID)).is_some();
+            checks.push(check("ping-graph", body.h > 70.0 && on && stats.is_some_and(|(_, max, lost)| max == 174 && lost == 3), format!("{:.0}x{:.0} DIP, stats {stats:?}, the ping {}", body.w, body.h, if on { "takes the pointer" } else { "doesn't take the pointer" })));
+        }
+        if matches!(scene, Scene::PingIdle | Scene::PingMusic | Scene::PingGraph) {
             let label = app.st.ping_label().map(|(l, _)| l).unwrap_or_default();
             checks.push(check("ping", label == "23 ms", format!("\"{label}\"")));
         }

@@ -5,7 +5,8 @@
 //! someone can see the island (not while the session is locked or the
 //! display is off): the app starts it and drops it (`App::sync_ping`). Each
 //! echo waits at most a second; the answer, a time in milliseconds or none
-//! (lost), goes to the UI thread as `AppEvent::Ping` only when it changed.
+//! (lost), goes to the UI thread as `AppEvent::Ping` (each one, for the
+//! graph; the island redraws only when the number changed or the graph shows).
 //! Nothing is kept or sent anywhere else.
 
 use crate::events::{AppEvent, EventSink};
@@ -57,7 +58,6 @@ fn run(sink: &EventSink, stop: &AtomicBool) {
             return;
         }
     };
-    let mut last: Option<Option<u32>> = None;
     let reply_size = std::mem::size_of::<ICMP_ECHO_REPLY>() + PAYLOAD.len() + 8;
     let mut reply = vec![0u8; reply_size];
     while !stop.load(Ordering::Relaxed) {
@@ -84,10 +84,7 @@ fn run(sink: &EventSink, stop: &AtomicBool) {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        if last != Some(rtt) {
-            last = Some(rtt);
-            sink.send(AppEvent::Ping(rtt));
-        }
+        sink.send(AppEvent::Ping(rtt));
         if let Some(left) = EVERY.checked_sub(started.elapsed()) {
             std::thread::park_timeout(left);
         }

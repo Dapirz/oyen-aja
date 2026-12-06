@@ -128,6 +128,7 @@ fn draw_clock(ui: &mut Ui, st: &AppState, body: Rect) {
                 let x = body.center().x - (tw + PING_GAP + pw) / 2.0;
                 ui.c.text(&time, Rect::new(x, body.y, tw + 2.0, body.h), &ts);
                 ui.c.text(&p.0, Rect::new(x + tw + PING_GAP, body.y, pw + 2.0, body.h), &crate::activities::ping_style(p.1));
+                crate::activities::ping_spot(ui, Rect::new(x + tw + PING_GAP, body.y, pw + 2.0, body.h));
             }
             None => ui.c.text(&time, body, &ts.center()),
         }
@@ -138,6 +139,7 @@ fn draw_clock(ui: &mut Ui, st: &AppState, body: Rect) {
     if let Some(p) = &ping {
         let x = body.x + SIDE + if st.settings.use_24h { TIME_SLOT } else { TIME_12H_SLOT } + PING_GAP;
         ui.c.text(&p.0, Rect::new(x, body.y, PING_SLOT, body.h), &crate::activities::ping_style(p.1));
+        crate::activities::ping_spot(ui, Rect::new(x, body.y, PING_SLOT, body.h));
     }
 
     let cy = body.center().y;

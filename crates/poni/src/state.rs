@@ -379,6 +379,9 @@ pub struct PageUiState {
     /// A prayer's moment glows round the island's edge until then (mono
     /// seconds): its adzan notice, as Poni's does.
     pub glow_until: f64,
+    /// The pointer rests on the Ping add-on's time on the closed island:
+    /// the last minute's graph shows under it (`activities::ping_graph`).
+    pub ping_graph: bool,
     /// The Notes page: a short line beside the notes until a time
     /// ("Copied"), and whether a recording is kept on this PC for Try again.
     pub notes_note: Option<(String, f64)>,
@@ -534,6 +537,9 @@ pub struct AppState {
     /// The Ping add-on's last echo: None before one came back, then its
     /// round trip in ms or None (lost).
     pub ping: Option<Option<u32>>,
+    /// The last minute of echoes, oldest first (at most `PING_HISTORY`), for
+    /// the graph under the ping. Only in memory, gone when it stops.
+    pub ping_history: std::collections::VecDeque<Option<u32>>,
     /// Apps' logos for the notification card, by AppUserModelID (each
     /// fetched once, the first time that app sends a notification).
     pub notify_logos: std::collections::HashMap<String, crate::gfx::Image>,
@@ -641,6 +647,7 @@ impl AppState {
             recent: Default::default(),
             recent_unseen: 0,
             ping: None,
+            ping_history: std::collections::VecDeque::new(),
             shelf_thumbs: HashMap::new(),
             ui: PageUiState::default(),
             accent: palette::BLUE,
@@ -732,6 +739,22 @@ impl AppState {
             Some(ms) => (format!("{ms} ms"), if ms < 60 { palette::GREEN } else if ms < 150 { palette::YELLOW } else { palette::RED }),
             None => ("\u{2013} ms".to_string(), palette::RED),
         })
+    }
+
+    /// The echoes the graph under the ping keeps: a minute's.
+    pub const PING_HISTORY: usize = 60;
+
+    /// The last minute in numbers: the average and the slowest round trip
+    /// (of the echoes that came back) and the share lost, in percent.
+    pub fn ping_stats(&self) -> Option<(u32, u32, u32)> {
+        let n = self.ping_history.len() as u32;
+        if n == 0 {
+            return None;
+        }
+        let back: Vec<u32> = self.ping_history.iter().flatten().copied().collect();
+        let lost = (n - back.len() as u32) * 100 / n;
+        let avg = if back.is_empty() { 0 } else { back.iter().sum::<u32>() / back.len() as u32 };
+        Some((avg, back.iter().copied().max().unwrap_or(0), lost))
     }
 
     pub fn clipboard_on(&self) -> bool {

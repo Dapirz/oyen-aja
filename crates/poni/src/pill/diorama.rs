@@ -468,6 +468,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, body: Rect) -> bool {
         if let Some((label, col)) = st.ping_label() {
             let r = Rect::new(body.right() - room, body.y, room - 12.0, body.h.min(rest.h));
             ui.c.text(&label, r, &crate::activities::ping_style(col).right());
+            crate::activities::ping_spot(ui, r);
         }
     }
     let body = Rect::new(body.x, body.y, body.w - room, body.h);

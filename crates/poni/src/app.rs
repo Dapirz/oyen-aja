@@ -1140,6 +1140,7 @@ impl App {
                     return Some(LRESULT(0));
                 }
                 self.input.mouse = Some(p);
+                self.sync_ping_graph(Some(p));
                 if !self.hovering {
                     self.hovering = true;
                     self.collapse_due = false;
@@ -1167,6 +1168,7 @@ impl App {
             WM_MOUSELEAVE => {
                 self.hovering = false;
                 self.input.mouse = None;
+                self.sync_ping_graph(None);
                 self.cancel_hover();
                 self.pointer_left();
                 self.request_frame();
@@ -1791,6 +1793,9 @@ impl App {
                 } else if self.input.mouse.and_then(|p| self.hit_at(p)).is_some_and(|h| h.id == wid(activities::PRAYER_OK_ID)) {
                     // So does the prayer countdown under a pointer resting on
                     // its OK (resting on the rest of it still opens).
+                } else if self.st.ui.ping_graph {
+                    // And the ping under a resting pointer: its graph shows
+                    // instead (a click still opens).
                 } else if self.input.mouse.and_then(|p| self.hit_at(p)).is_some_and(|h| h.id == wid(pill::diorama::BALL_ID)) {
                     // And Diorama's resting pill under a pointer resting on its
                     // glass ball, which is there to be slid.
@@ -2195,9 +2200,17 @@ impl App {
                 }
             }
             AppEvent::Ping(rtt) => {
-                if self.pinger.is_some() && self.st.ping != Some(rtt) {
-                    self.st.ping = Some(rtt);
-                    self.request_frame();
+                if self.pinger.is_some() {
+                    let h = &mut self.st.ping_history;
+                    if h.len() >= AppState::PING_HISTORY {
+                        h.pop_front();
+                    }
+                    h.push_back(rtt);
+                    // A frame when the number changed, or each echo while the graph shows.
+                    if self.st.ping != Some(rtt) || self.st.ui.ping_graph {
+                        self.st.ping = Some(rtt);
+                        self.request_frame();
+                    }
                 }
             }
             AppEvent::Backdrop => {
@@ -2449,9 +2462,22 @@ impl App {
 
     // ------------------------------------------------------------ island state
 
+    /// The ping's graph shows once the pointer at `p` comes onto the ping
+    /// on the closed island, and stays while it's still on the island (the
+    /// island grows with it, so the ping may move from under the pointer).
+    fn sync_ping_graph(&mut self, p: Option<Point>) {
+        let on_ping = p.and_then(|p| self.hit_at(p)).is_some_and(|h| h.id == wid(activities::PING_ID));
+        let on = !self.expanded && self.st.ping_on() && p.is_some() && (on_ping || self.st.ui.ping_graph);
+        if on != self.st.ui.ping_graph {
+            self.st.ui.ping_graph = on;
+            self.request_frame();
+        }
+    }
+
     fn expand(&mut self) {
         if !self.expanded {
             self.expanded = true;
+            self.st.ui.ping_graph = false;
             self.cancel_hover();
             if self.st.page == PageKind::Notifications {
                 self.st.recent_unseen = 0;
@@ -3121,6 +3147,7 @@ impl App {
         } else if !want && self.pinger.take().is_some() {
             pinfo!("ping: stopped");
             self.st.ping = None;
+            self.st.ping_history.clear();
             self.request_frame();
         }
     }

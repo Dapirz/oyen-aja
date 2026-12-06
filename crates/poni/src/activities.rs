@@ -330,6 +330,10 @@ pub fn geom(m: &Mode, st: &AppState) -> Geom {
     if stacks(m, st) {
         g = Geom::new(g.w.max(crate::pill::media::fit_w()), g.h + STACK_ROW, g.r.max(20.0));
     }
+    // The ping's graph under it.
+    if ping_graph(m, st) {
+        g = Geom::new(g.w.max(GRAPH_MIN_W), g.h + GRAPH_H, g.r.min(20.0));
+    }
     let k = collapsed_scale(m, st);
     if k == 1.0 {
         g
@@ -515,6 +519,14 @@ const BLINK_PERIOD: f64 = 5.5;
 const BLINK_LEN: f64 = 0.14;
 
 pub fn draw(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
+    if ping_graph(m, st) {
+        let top = Rect::new(body.x, body.y, body.w, (body.h - GRAPH_H).max(0.0));
+        st.ui.ping_graph = false;
+        draw(ui, st, m, top);
+        st.ui.ping_graph = true;
+        draw_ping_graph(ui, st, Rect::new(body.x, top.bottom(), body.w, GRAPH_H));
+        return;
+    }
     if crate::pill::draw(ui, st, m, body) {
         return;
     }
@@ -552,6 +564,54 @@ const PING_ROOM: f32 = 52.0;
 const PING_W: f32 = 44.0;
 const PING_INSET: f32 = 12.0;
 
+/// The ping's time and its graph take the pointer: resting on them shows
+/// the graph instead of opening the island.
+pub(crate) const PING_ID: &str = "ping";
+/// The graph's row under the closed island, and the island at least this
+/// wide while it shows.
+const GRAPH_H: f32 = 46.0;
+const GRAPH_MIN_W: f32 = 220.0;
+
+/// Where the ping's time was drawn: it takes the pointer (`PING_ID`).
+pub(crate) fn ping_spot(ui: &mut Ui, r: Rect) {
+    ui.interact(wid(PING_ID), r.inset(-4.0, 0.0), crate::ui::CursorKind::Arrow);
+}
+
+/// The last minute's graph shows under `m`.
+fn ping_graph(m: &Mode, st: &AppState) -> bool {
+    st.ui.ping_graph && st.ping_label().is_some() && !matches!(m, Mode::Expanded(_) | Mode::Aside)
+}
+
+/// The graph: "avg 24 · max 61 · loss 0%" over a bar per echo, as tall as
+/// its round trip (the top is 100 ms or the slowest, whichever is more),
+/// each in the ping's colours; a lost one a short red mark at the bottom.
+fn draw_ping_graph(ui: &mut Ui, st: &AppState, row: Rect) {
+    ping_spot(ui, row);
+    let pad = 14.0;
+    let words = match st.ping_stats() {
+        Some((avg, max, lost)) => format!("avg {avg} ms \u{b7} max {max} \u{b7} loss {lost}%"),
+        None => "Waiting for 8.8.8.8".to_string(),
+    };
+    let ws = TextStyle::caption().tabular().color(Color::white(0.6));
+    ui.c.text(&words, Rect::new(row.x + pad, row.y, row.w - 2.0 * pad, 16.0), &ws.center());
+    let plot = Rect::new(row.x + pad, row.y + 18.0, row.w - 2.0 * pad, row.h - 18.0 - 8.0);
+    let n = AppState::PING_HISTORY as f32;
+    let step = plot.w / n;
+    let bar = (step - 1.0).max(1.0);
+    let top = st.ping_history.iter().flatten().copied().max().unwrap_or(0).max(100) as f32;
+    ui.c.fill_rrect(Rect::new(plot.x, plot.bottom(), plot.w, 1.0), 0.5, Color::white(0.12));
+    // The newest at the right end.
+    let skip = AppState::PING_HISTORY - st.ping_history.len();
+    for (i, e) in st.ping_history.iter().enumerate() {
+        let x = plot.x + (skip + i) as f32 * step;
+        let (h, col) = match e {
+            Some(ms) => ((*ms as f32 / top * plot.h).max(1.5), if *ms < 60 { palette::GREEN } else if *ms < 150 { palette::YELLOW } else { palette::RED }),
+            None => (3.0, palette::RED),
+        };
+        ui.c.fill_rrect(Rect::new(x, plot.bottom() - h, bar, h), (bar / 2.0).min(1.0), col.with_alpha(if e.is_some() { 0.9 } else { 1.0 }));
+    }
+}
+
 /// The ping's time: small, in the colour of how long it took.
 pub(crate) fn ping_style(col: Color) -> TextStyle {
     TextStyle::footnote().weight(Weight::Semibold).tabular().color(col)
@@ -566,6 +626,7 @@ fn draw_idle(ui: &mut Ui, st: &mut AppState, body: Rect) {
                 Some((label, col)) => {
                     let r = Rect::new(body.right() - PING_INSET - PING_W, body.y, PING_W, body.h);
                     ui.c.text(&label, r, &ping_style(col).right());
+                    ping_spot(ui, r);
                     Rect::new(body.x, body.y, (r.x - body.x).max(0.0), body.h)
                 }
                 None => body,
