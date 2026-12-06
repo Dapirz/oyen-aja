@@ -605,6 +605,10 @@ fn outgoing_left(age: f64) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// How long a prayer's or an iqomah's notice shows (as long as the adzan
+/// plays when its recording does), as the other pop-ups: a few seconds.
+const PRAYER_NOTICE_S: f64 = 10.0;
+
 /// The cover's shade eases in or out over this long (a new song's colour
 /// too), so the island's black never jumps.
 const TINT_S: f32 = 0.45;
@@ -4549,7 +4553,7 @@ impl App {
         }
         let title = pages::prayer::iqomah_title(m.prayer);
         let subtitle = format!("{} \u{b7} {place}", site.hhmm(at));
-        self.st.notify(Icon::Moon, self.st.accent, title, subtitle, 60.0, Some(NoticeAction::OpenPage(PageKind::Prayer)));
+        self.st.notify(Icon::Moon, self.st.accent, title, subtitle, PRAYER_NOTICE_S, Some(NoticeAction::OpenPage(PageKind::Prayer)));
         self.st.ui.glow_until = self.st.now + activities::GLOW_S;
         pinfo!("prayer: iqomah {} at {}{}", m.prayer.name(), site.hhmm(at), if quiet { ", quietly" } else { "" });
     }
@@ -4575,7 +4579,9 @@ impl App {
         }
         let title = pages::prayer::moment_title(m.prayer);
         let subtitle = format!("{} \u{b7} {place}", site.hhmm(m.at));
-        let secs = if adzan { 200.0 } else { 60.0 };
+        // While the adzan plays its notice stays, with its Stop (the notice
+        // goes 4 s after it ends: `adzan_ended`).
+        let secs = if adzan { 200.0 } else { PRAYER_NOTICE_S };
         self.st.notify(Icon::Moon, self.st.accent, title, subtitle, secs, Some(NoticeAction::OpenPage(PageKind::Prayer)));
         self.st.ui.glow_until = self.st.now + activities::GLOW_S;
         if adzan {
