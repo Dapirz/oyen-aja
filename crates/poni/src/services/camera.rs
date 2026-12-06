@@ -1,39 +1,43 @@
-//! Which app uses the camera or the microphone, for the camera pop-up
-//! (Settings > Pop-ups > Camera on and off) and the privacy dot: what
-//! Windows itself writes for its privacy indicator, under
-//! `HKCU\...\CapabilityAccessManager\ConsentStore\webcam` (and
-//! `...\microphone`): an app's key, packaged ones there and the others
-//! under `NonPackaged`, with `LastUsedTimeStart` and a `LastUsedTimeStop`
-//! of 0 while it's in use.
+//! Which apps use the camera or the microphone, for the camera pop-up
+//! (Settings > Pop-ups > Camera on and off) and the privacy dot.
 //!
-//! A thread of its own per device, `poni-camera` or `poni-mic`, there only
-//! while something needs it, sleeps on `RegNotifyChangeKeyValue` for that
-//! key and wakes when Windows writes there (an app took the device or let
-//! it go); nothing polls.
+//! The camera: Media Foundation's sensor activity monitor
+//! (`MFCreateSensorActivityMonitor`), the API made for "the camera is on"
+//! lights, which reports each camera's streaming processes when that
+//! changes. (Windows' own privacy records under `ConsentStore\webcam`,
+//! read here before, are no longer written on Windows 11 25H2.)
+//!
+//! The microphone: Core Audio's capture sessions on every recording
+//! device; a session that is Active is an app recording. Windows says when
+//! a session starts (`IAudioSessionNotification`) and when one changes
+//! state (`IAudioSessionEvents`); the thread looks again only then.
+//!
+//! One thread per device, `poni-camera` or `poni-mic`, there only while
+//! something needs it, asleep between Windows' calls; nothing polls.
 
 use crate::events::{AppEvent, EventSink};
 use std::collections::BTreeSet;
-use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use windows::core::{implement, Interface, Result, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET,
-    RRF_RT_REG_QWORD,
+use windows::Win32::Media::Audio::{
+    eCapture, AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive, IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents,
+    IAudioSessionEvents_Impl, IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDeviceEnumerator, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
-
-const KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\";
+use windows::Win32::Media::MediaFoundation::{
+    IMFSensorActivitiesReport, IMFSensorActivitiesReportCallback, IMFSensorActivitiesReportCallback_Impl, MFCreateSensorActivityMonitor, MFShutdown, MFStartup,
+    MFSTARTUP_LITE, MF_VERSION,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE};
 
 /// What a watcher watches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Device {
     Camera,
     Microphone,
-}
-
-impl Device {
-    fn key(self) -> String {
-        format!("{KEY}{}", if self == Device::Camera { "webcam" } else { "microphone" })
-    }
 }
 
 /// The watcher; dropping it ends its thread.
@@ -47,7 +51,26 @@ impl Camera {
         let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
         let stop_raw = stop.0 as isize;
         let name = if device == Device::Camera { "poni-camera" } else { "poni-mic" };
-        let thread = std::thread::Builder::new().name(name.into()).spawn(move || watch(sink, HANDLE(stop_raw as *mut _), device)).ok()?;
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let stop = HANDLE(stop_raw as *mut _);
+                let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                if hr.is_err() {
+                    crate::pwarn!("camera: no COM for the {device:?} watcher ({hr:?})");
+                    return;
+                }
+                let tracker = Tracker::new(sink, device);
+                let done = match device {
+                    Device::Camera => watch_camera(tracker, stop),
+                    Device::Microphone => watch_mic(tracker, stop),
+                };
+                if let Err(e) = done {
+                    crate::pwarn!("camera: can't watch the {device:?} ({e})");
+                }
+                unsafe { CoUninitialize() };
+            })
+            .ok()?;
         Some(Camera { stop: stop_raw, thread: Some(thread) })
     }
 }
@@ -67,125 +90,199 @@ impl Drop for Camera {
     }
 }
 
-fn watch(sink: EventSink, stop: HANDLE, device: Device) {
-    let mut key = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(device.key()), 0, KEY_READ | KEY_NOTIFY, &mut key) }.is_err() {
-        crate::pwarn!("camera: Windows keeps no {device:?} record here");
-        return;
+/// What uses the device now (process ids), and what to tell the app when
+/// that changes.
+struct Tracker {
+    sink: EventSink,
+    device: Device,
+    using: Mutex<BTreeSet<u32>>,
+    since: Instant,
+}
+
+/// What already uses the device when the watcher starts is the start, not
+/// news: no pop-up for it (the dot shows it).
+const SETTLING: Duration = Duration::from_millis(1500);
+
+impl Tracker {
+    fn new(sink: EventSink, device: Device) -> Self {
+        Tracker { sink, device, using: Mutex::new(BTreeSet::new()), since: Instant::now() }
     }
-    let Ok(changed) = (unsafe { CreateEventW(None, false, false, PCWSTR::null()) }) else {
+
+    fn update(&self, now: BTreeSet<u32>) {
+        let mut using = self.using.lock().unwrap_or_else(|e| e.into_inner());
+        if *using == now {
+            return;
+        }
+        if now.is_empty() != using.is_empty() {
+            self.sink.send(AppEvent::InUse { device: self.device, any: !now.is_empty() });
+        }
+        // The camera's pop-up: an app took it, or the last one let it go.
+        if self.device == Device::Camera && self.since.elapsed() >= SETTLING {
+            if let Some(pid) = now.difference(&using).next() {
+                self.sink.send(AppEvent::Camera { on: true, app: app_name(*pid) });
+            } else if now.is_empty() {
+                let app = using.iter().next().map(|p| app_name(*p)).unwrap_or_default();
+                self.sink.send(AppEvent::Camera { on: false, app });
+            }
+        }
+        *using = now;
+    }
+}
+
+/// A process as people know it: its program's own name (FileDescription),
+/// else its exe's name; none for one that's gone.
+fn app_name(pid: u32) -> String {
+    let Some(path) = crate::screentime::exe_path(pid) else { return String::new() };
+    let stem = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::screentime::program_name(&path).unwrap_or(stem)
+}
+
+// ------------------------------------------------------------------ camera
+
+#[implement(IMFSensorActivitiesReportCallback)]
+struct CameraReports {
+    tracker: std::sync::Arc<Tracker>,
+}
+
+impl IMFSensorActivitiesReportCallback_Impl for CameraReports_Impl {
+    fn OnActivitiesReport(&self, report: Option<&IMFSensorActivitiesReport>) -> Result<()> {
+        let Some(report) = report else { return Ok(()) };
+        let mut streaming = BTreeSet::new();
         unsafe {
-            let _ = RegCloseKey(key);
+            for i in 0..report.GetCount()? {
+                let sensor = report.GetActivityReport(i)?;
+                for j in 0..sensor.GetProcessCount()? {
+                    let p = sensor.GetProcessActivity(j)?;
+                    if p.GetStreamingState()?.as_bool() {
+                        streaming.insert(p.GetProcessId()?);
+                    }
+                }
+            }
         }
-        return;
+        self.tracker.update(streaming);
+        Ok(())
+    }
+}
+
+fn watch_camera(tracker: Tracker, stop: HANDLE) -> Result<()> {
+    unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE)? };
+    let run = || -> Result<()> {
+        let callback: IMFSensorActivitiesReportCallback = CameraReports { tracker: std::sync::Arc::new(tracker) }.into();
+        let monitor = unsafe { MFCreateSensorActivityMonitor(&callback)? };
+        unsafe { monitor.Start()? };
+        unsafe { WaitForSingleObject(stop, INFINITE) };
+        unsafe { monitor.Stop()? };
+        Ok(())
     };
-    // What uses it now is the start, not news; the dot shows it.
-    let mut using = in_use(key);
-    sink.send(AppEvent::InUse { device, any: !using.is_empty() });
-    loop {
-        if unsafe { RegNotifyChangeKeyValue(key, true, REG_NOTIFY_CHANGE_LAST_SET, changed, true) }.is_err() {
-            break;
+    let done = run();
+    unsafe {
+        let _ = MFShutdown();
+    }
+    done
+}
+
+// -------------------------------------------------------------- microphone
+
+/// A capture session started, or one changed state: look again.
+#[implement(IAudioSessionNotification, IAudioSessionEvents)]
+struct Nudge {
+    changed: isize,
+}
+
+impl Nudge {
+    fn nudge(&self) {
+        unsafe {
+            let _ = SetEvent(HANDLE(self.changed as *mut _));
         }
+    }
+}
+
+impl IAudioSessionNotification_Impl for Nudge_Impl {
+    fn OnSessionCreated(&self, _session: Option<&IAudioSessionControl>) -> Result<()> {
+        self.nudge();
+        Ok(())
+    }
+}
+
+impl IAudioSessionEvents_Impl for Nudge_Impl {
+    fn OnDisplayNameChanged(&self, _name: &PCWSTR, _context: *const windows::core::GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnIconPathChanged(&self, _path: &PCWSTR, _context: *const windows::core::GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnSimpleVolumeChanged(&self, _volume: f32, _mute: windows::Win32::Foundation::BOOL, _context: *const windows::core::GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnChannelVolumeChanged(&self, _count: u32, _volumes: *const f32, _changed: u32, _context: *const windows::core::GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnGroupingParamChanged(&self, _param: *const windows::core::GUID, _context: *const windows::core::GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnStateChanged(&self, _state: AudioSessionState) -> Result<()> {
+        self.nudge();
+        Ok(())
+    }
+    fn OnSessionDisconnected(&self, _reason: AudioSessionDisconnectReason) -> Result<()> {
+        self.nudge();
+        Ok(())
+    }
+}
+
+fn watch_mic(tracker: Tracker, stop: HANDLE) -> Result<()> {
+    let changed = unsafe { CreateEventW(None, false, false, PCWSTR::null())? };
+    let nudge = Nudge { changed: changed.0 as isize };
+    let new_sessions: IAudioSessionNotification = nudge.into();
+    let events: IAudioSessionEvents = new_sessions.cast()?;
+    // Every recording device that's there now (one plugged in later is
+    // seen when the watcher starts again: the dot switched, a sign-in).
+    let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+    let list = unsafe { devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)? };
+    let mut managers: Vec<IAudioSessionManager2> = Vec::new();
+    for i in 0..unsafe { list.GetCount()? } {
+        let Ok(device) = (unsafe { list.Item(i) }) else { continue };
+        let Ok(m) = (unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }) else { continue };
+        // Windows sends new sessions only once their list has been asked for.
+        let _ = unsafe { m.GetSessionEnumerator() };
+        if unsafe { m.RegisterSessionNotification(&new_sessions) }.is_ok() {
+            managers.push(m);
+        }
+    }
+    let mut watched: Vec<IAudioSessionControl> = Vec::new();
+    loop {
+        // Every session, each told to say when its state changes.
+        for s in watched.drain(..) {
+            let _ = unsafe { s.UnregisterAudioSessionNotification(&events) };
+        }
+        let mut active = BTreeSet::new();
+        for m in &managers {
+            let Ok(all) = (unsafe { m.GetSessionEnumerator() }) else { continue };
+            for i in 0..unsafe { all.GetCount() }.unwrap_or(0) {
+                let Ok(s) = (unsafe { all.GetSession(i) }) else { continue };
+                if unsafe { s.GetState() }.is_ok_and(|st| st == AudioSessionStateActive) {
+                    let pid = s.cast::<IAudioSessionControl2>().ok().and_then(|s2| unsafe { s2.GetProcessId() }.ok()).unwrap_or(0);
+                    active.insert(pid);
+                }
+                if unsafe { s.RegisterAudioSessionNotification(&events) }.is_ok() {
+                    watched.push(s);
+                }
+            }
+        }
+        tracker.update(active);
         let r = unsafe { WaitForMultipleObjects(&[stop, changed], false, INFINITE) };
         if r != windows::Win32::Foundation::WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
             break;
         }
-        let now = in_use(key);
-        if now.is_empty() != using.is_empty() {
-            sink.send(AppEvent::InUse { device, any: !now.is_empty() });
-        }
-        if device != Device::Camera {
-            // The pop-up is the camera's only.
-        } else if let Some(app) = now.difference(&using).next() {
-            sink.send(AppEvent::Camera { on: true, app: display_name(app) });
-        } else if now.is_empty() && !using.is_empty() {
-            let app = using.iter().next().map(|a| display_name(a)).unwrap_or_default();
-            sink.send(AppEvent::Camera { on: false, app });
-        }
-        using = now;
+    }
+    for s in watched {
+        let _ = unsafe { s.UnregisterAudioSessionNotification(&events) };
+    }
+    for m in &managers {
+        let _ = unsafe { m.UnregisterSessionNotification(&new_sessions) };
     }
     unsafe {
         let _ = CloseHandle(changed);
-        let _ = RegCloseKey(key);
     }
-}
-
-/// The apps using the camera now (their keys' names, `NonPackaged\` ones with it).
-fn in_use(key: HKEY) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for name in subkeys(key) {
-        if name == "NonPackaged" {
-            let mut np = HKEY::default();
-            if unsafe { RegOpenKeyExW(key, w!("NonPackaged"), 0, KEY_READ, &mut np) }.is_ok() {
-                for app in subkeys(np) {
-                    if busy(np, &app) {
-                        out.insert(format!("NonPackaged\\{app}"));
-                    }
-                }
-                unsafe {
-                    let _ = RegCloseKey(np);
-                }
-            }
-        } else if busy(key, &name) {
-            out.insert(name);
-        }
-    }
-    out
-}
-
-fn subkeys(key: HKEY) -> Vec<String> {
-    let mut out = Vec::new();
-    for i in 0.. {
-        let mut name = [0u16; 512];
-        let mut len = name.len() as u32;
-        if unsafe { RegEnumKeyExW(key, i, PWSTR(name.as_mut_ptr()), &mut len, None, PWSTR::null(), None, None) }.is_err() {
-            break;
-        }
-        out.push(String::from_utf16_lossy(&name[..len as usize]));
-    }
-    out
-}
-
-fn qword(key: HKEY, sub: &str, value: PCWSTR) -> Option<u64> {
-    let mut v = 0u64;
-    let mut size = 8u32;
-    let sub = HSTRING::from(sub);
-    if unsafe { RegGetValueW(key, &sub, value, RRF_RT_REG_QWORD, None, Some(&mut v as *mut u64 as *mut _), Some(&mut size)) }.is_err() {
-        return None;
-    }
-    Some(v)
-}
-
-/// An app's key says it has the camera now: it started, and hasn't stopped.
-fn busy(key: HKEY, app: &str) -> bool {
-    qword(key, app, w!("LastUsedTimeStart")).is_some_and(|s| s > 0) && qword(key, app, w!("LastUsedTimeStop")) == Some(0)
-}
-
-/// An app's key as people know it: a program's own name ("C:#…#Zoom.exe"
-/// is Zoom), a Store app's name from its family ("Microsoft.WindowsCamera_…"
-/// is WindowsCamera); one only a code names, none.
-pub fn display_name(key: &str) -> String {
-    if let Some(path) = key.strip_prefix("NonPackaged\\") {
-        let path = path.replace('#', "\\");
-        let stem = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        return crate::screentime::program_name(&path).unwrap_or(stem);
-    }
-    let family = key.split('_').next().unwrap_or(key);
-    let name = family.rsplit('.').next().unwrap_or(family);
-    // "51895FA4EA97F": a code, not a name.
-    if name.chars().all(|c| c.is_ascii_hexdigit()) {
-        return String::new();
-    }
-    name.to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn apps_are_named_as_people_know_them() {
-        assert_eq!(display_name("Microsoft.WindowsCamera_8wekyb3d8bbwe"), "WindowsCamera");
-        assert_eq!(display_name("5319275A.51895FA4EA97F_cv1g1gvanyjgm"), "");
-    }
+    Ok(())
 }

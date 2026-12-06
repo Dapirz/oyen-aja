@@ -2212,8 +2212,11 @@ impl App {
                     services::camera::Device::Camera => std::mem::replace(&mut self.st.camera_in_use, any),
                     services::camera::Device::Microphone => std::mem::replace(&mut self.st.mic_in_use, any),
                 };
-                if was != any && self.st.settings.privacy_dot {
-                    self.request_frame();
+                if was != any {
+                    pinfo!("privacy: the {device:?} is {}", if any { "in use" } else { "free" });
+                    if self.st.settings.privacy_dot {
+                        self.request_frame();
+                    }
                 }
             }
             AppEvent::MicMute(muted) => {
