@@ -508,6 +508,8 @@ pub struct App {
     mic_muted: Option<bool>,
     /// Who uses the camera, watched while its pop-up is on.
     camera: Option<services::camera::Camera>,
+    /// Who uses the microphone, watched while the privacy dot is on.
+    mic_watch: Option<services::camera::Camera>,
     /// Looks left for a language switch after its keys.
     language_looks: u8,
     /// Looks left to put Windows' brightness pop-up away.
@@ -715,6 +717,7 @@ impl App {
             brightness: None,
             mic_muted: None,
             camera: None,
+            mic_watch: None,
             language_looks: 0,
             osd_looks: 0,
             agenda_done: 0,
@@ -797,6 +800,7 @@ impl App {
         self.banners.set(&Default::default());
         services::keys::set(self.helper, false, false, false);
         self.camera = None;
+        self.mic_watch = None;
         if self.st.settings.hud_hide_windows_brightness && self.selftest.is_none() {
             services::osd::restore();
         }
@@ -2104,7 +2108,7 @@ impl App {
         }
         // The keys the pop-ups answer.
         let s = &self.st.settings;
-        if (before.hud_volume_keys, before.hud_locks, before.hud_language, before.hud_camera) != (s.hud_volume_keys, s.hud_locks, s.hud_language, s.hud_camera) && self.selftest.is_none() {
+        if (before.hud_volume_keys, before.hud_locks, before.hud_language, before.hud_camera, before.privacy_dot) != (s.hud_volume_keys, s.hud_locks, s.hud_language, s.hud_camera, s.privacy_dot) && self.selftest.is_none() {
             self.sync_keys();
         }
         // Which apps show (Every app, a switch), or Hide Windows' pop-ups.
@@ -2175,6 +2179,15 @@ impl App {
                 if self.st.settings.hud_camera {
                     self.st.show_hud(HudKind::Camera { on, app }, 2.0);
                     self.sync_fullscreen_hud();
+                    self.request_frame();
+                }
+            }
+            AppEvent::InUse { device, any } => {
+                let was = match device {
+                    services::camera::Device::Camera => std::mem::replace(&mut self.st.camera_in_use, any),
+                    services::camera::Device::Microphone => std::mem::replace(&mut self.st.mic_in_use, any),
+                };
+                if was != any && self.st.settings.privacy_dot {
                     self.request_frame();
                 }
             }
@@ -4721,10 +4734,18 @@ impl App {
     }
 
     /// The keyboard hook for the pop-ups' keys: there while one of them is
-    /// on; and the camera's watcher, while its pop-up is.
+    /// on; the camera's watcher, while its pop-up or the privacy dot is;
+    /// the microphone's, while the dot is.
     fn sync_keys(&mut self) {
-        if self.st.settings.hud_camera != self.camera.is_some() {
-            self.camera = if self.st.settings.hud_camera { services::camera::Camera::start(self.sink.clone()) } else { None };
+        use services::camera::{Camera, Device};
+        let (cam, mic) = (self.st.settings.hud_camera || self.st.settings.privacy_dot, self.st.settings.privacy_dot);
+        if cam != self.camera.is_some() {
+            self.camera = if cam { Camera::start(self.sink.clone(), Device::Camera) } else { None };
+            self.st.camera_in_use = false;
+        }
+        if mic != self.mic_watch.is_some() {
+            self.mic_watch = if mic { Camera::start(self.sink.clone(), Device::Microphone) } else { None };
+            self.st.mic_in_use = false;
         }
         let s = &self.st.settings;
         services::keys::set(self.helper, s.hud_volume_keys, s.hud_locks, s.hud_language);

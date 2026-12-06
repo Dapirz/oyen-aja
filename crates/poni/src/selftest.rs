@@ -536,6 +536,8 @@ enum Scene {
     PingGraph,
     /// The Net speed add-on on too: its speeds before the ping.
     NetSpeed,
+    /// An app on the camera and one on the microphone: the privacy dots.
+    PrivacyDot,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -601,7 +603,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Press the phone button, scan the code, and the file is on your phone. \
 No cable, no account, nothing to install on the phone.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 74] = [
+const SCENES: [Scene; 75] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -704,6 +706,7 @@ const SCENES: [Scene; 74] = [
     Scene::PingMusic,
     Scene::PingGraph,
     Scene::NetSpeed,
+    Scene::PrivacyDot,
 ];
 
 impl Scene {
@@ -777,6 +780,7 @@ impl Scene {
             Scene::PingMusic => "ping-music".into(),
             Scene::PingGraph => "ping-graph".into(),
             Scene::NetSpeed => "net-speed".into(),
+            Scene::PrivacyDot => "privacy-dot".into(),
         }
     }
 
@@ -2182,6 +2186,11 @@ impl SelfTest {
         // A weekly task on Today's calendar, there only in its scene.
         let weekly = scene == Scene::TodayRepeat;
         st.settings.cal_tasks = weekly;
+        // The privacy dots, with the camera and the microphone in use.
+        let dots = scene == Scene::PrivacyDot;
+        st.settings.privacy_dot = dots;
+        st.camera_in_use = dots;
+        st.mic_in_use = dots;
         st.store.tasks.tasks.retain(|t| t.text != WEEKLY_TASK || weekly);
         if weekly && !st.store.tasks.tasks.iter().any(|t| t.text == WEEKLY_TASK) {
             let d = st.local;
@@ -2757,11 +2766,12 @@ impl SelfTest {
                 let origin = app.selftest_capture_rect();
                 // The picture, without the Ping add-on's room after it.
                 let body = app.island_body();
-                let body = Rect::new(body.x, body.y, body.w - crate::pill::diorama::ping_room(&app.st), body.h);
+                let room = crate::pill::diorama::ping_room(&app.st) + crate::activities::dot_room(&Mode::Idle, &app.st);
+                let body = Rect::new(body.x, body.y, body.w - room, body.h);
                 diorama_checks(&frame, body, (origin.left, origin.top), scale, &sight, crate::pill::diorama::picture(&app.st), &mut checks);
                 // With the ping after it the island's outline is longer than
                 // the picture's capsule, which the size check still sees.
-                if crate::pill::diorama::ping_room(&app.st) > 0.0 {
+                if room > 0.0 {
                     checks.retain(|c| c.name != "diorama-capsule");
                 }
                 // And with the graph under it, the island is taller than it.
@@ -2831,6 +2841,10 @@ impl SelfTest {
             let stats = app.st.ping_stats();
             let on = app.selftest_hit_center(wid(crate::activities::PING_ID)).is_some();
             checks.push(check("ping-graph", body.h > 70.0 && on && stats.is_some_and(|(_, max, lost)| max == 174 && lost == 3), format!("{:.0}x{:.0} DIP, stats {stats:?}, the ping {}", body.w, body.h, if on { "takes the pointer" } else { "doesn't take the pointer" })));
+        }
+        if scene == Scene::PrivacyDot {
+            let s = &app.st;
+            checks.push(check("privacy-dot", s.settings.privacy_dot && s.camera_in_use && s.mic_in_use, format!("dot {}, camera {}, mic {}", s.settings.privacy_dot, s.camera_in_use, s.mic_in_use)));
         }
         if scene == Scene::NetSpeed {
             let label = app.st.net_speed_label().unwrap_or_default();

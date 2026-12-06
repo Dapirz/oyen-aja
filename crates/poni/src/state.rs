@@ -542,6 +542,10 @@ pub struct AppState {
     pub ping_history: std::collections::VecDeque<Option<u32>>,
     /// The Net speed add-on's last second: bytes a second down and up.
     pub net_speed: Option<(u64, u64)>,
+    /// An app uses the camera, the microphone (the privacy dot's watchers;
+    /// false while they don't run).
+    pub camera_in_use: bool,
+    pub mic_in_use: bool,
     /// Apps' logos for the notification card, by AppUserModelID (each
     /// fetched once, the first time that app sends a notification).
     pub notify_logos: std::collections::HashMap<String, crate::gfx::Image>,
@@ -651,6 +655,8 @@ impl AppState {
             ping: None,
             ping_history: std::collections::VecDeque::new(),
             net_speed: None,
+            camera_in_use: false,
+            mic_in_use: false,
             shelf_thumbs: HashMap::new(),
             ui: PageUiState::default(),
             accent: palette::BLUE,

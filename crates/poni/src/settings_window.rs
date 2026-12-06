@@ -348,6 +348,7 @@ pub enum Key {
     HudBrightness,
     HudMic,
     HudCamera,
+    PrivacyDot,
     OpenOn,
     HudOverFullscreen,
     HudHideBrightness,
@@ -627,6 +628,10 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 switch(Key::HudCamera, "Camera on and off", Some("When an app turns the camera on, and when it goes off"), s.hud_camera),
                 switch(Key::HudMic, "Microphone on and off", Some("When the microphone is muted or back on (a mic key, an app)"), s.hud_mic),
             ],
+        ),
+        Block::Group(
+            Some("While it's closed"),
+            vec![switch(Key::PrivacyDot, "Camera and microphone dot", Some("Green while an app uses the camera, orange the microphone"), s.privacy_dot)],
         ),
         Block::Group(
             Some("Instead of Windows"),
@@ -986,6 +991,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::HudBrightness => s.hud_brightness = !s.hud_brightness,
         Key::HudMic => s.hud_mic = !s.hud_mic,
         Key::HudCamera => s.hud_camera = !s.hud_camera,
+        Key::PrivacyDot => s.privacy_dot = !s.privacy_dot,
         Key::OpenOn => match act {
             Act::Pick(i) if i < OPEN_ON.len() => s.open_on_click = OPEN_ON[i].0,
             _ => return,

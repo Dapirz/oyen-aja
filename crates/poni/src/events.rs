@@ -87,6 +87,9 @@ pub enum AppEvent {
     /// An app took the camera (`on`) or the last one let it go; the app's
     /// name ("" where Windows names it only by a code).
     Camera { on: bool, app: String },
+    /// Whether any app uses the camera or the microphone now (at the
+    /// watcher's start, then each time that changes): the privacy dot.
+    InUse { device: crate::services::camera::Device, any: bool },
     /// The meeting being handed over, as it goes (`services::notes`).
     Notes(Box<poni_core::notes::Reply>),
     /// The meeting's recording stopped by itself: the longest meeting taken,

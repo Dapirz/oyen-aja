@@ -172,6 +172,9 @@ pub struct Settings {
     pub hud_mic: bool,
     /// A pop-up when an app turns the camera on, and when it goes off.
     pub hud_camera: bool,
+    /// A dot on the closed island while an app uses the camera (green) or
+    /// the microphone (orange), as a phone shows.
+    pub privacy_dot: bool,
     /// The closed island opens only when clicked, not when the pointer
     /// rests on it (as Poni does).
     pub open_on_click: bool,
@@ -338,6 +341,7 @@ impl Default for Settings {
             hud_brightness: true,
             hud_mic: true,
             hud_camera: true,
+            privacy_dot: false,
             open_on_click: false,
             hud_over_fullscreen: true,
             hud_hide_windows_brightness: true,

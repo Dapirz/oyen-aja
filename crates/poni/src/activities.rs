@@ -334,6 +334,8 @@ pub fn geom(m: &Mode, st: &AppState) -> Geom {
     if ping_graph(m, st) {
         g = Geom::new(g.w.max(GRAPH_MIN_W), g.h + GRAPH_H, g.r.min(20.0));
     }
+    // Room for the privacy dots at the right end.
+    g.w += dot_room(m, st);
     let k = collapsed_scale(m, st);
     if k == 1.0 {
         g
@@ -521,11 +523,51 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
 const BLINK_PERIOD: f64 = 5.5;
 const BLINK_LEN: f64 = 0.14;
 
+/// The privacy dots: this big, this far apart, in room of their own at the
+/// island's right end (the island grows by it).
+const DOT_D: f32 = 6.0;
+const DOT_GAP: f32 = 4.0;
+const DOT_END: f32 = 12.0;
+/// The colours phones use: green for the camera, orange for the microphone.
+const CAMERA_DOT: Color = Color::rgba(0.20, 0.82, 0.35, 1.0);
+const MIC_DOT: Color = Color::rgba(1.0, 0.62, 0.04, 1.0);
+
+/// How much wider the closed island is for the privacy dots (0: none show).
+pub fn dot_room(m: &Mode, st: &AppState) -> f32 {
+    if !st.settings.privacy_dot || matches!(m, Mode::Expanded(_) | Mode::Aside) {
+        return 0.0;
+    }
+    match u8::from(st.camera_in_use) + u8::from(st.mic_in_use) {
+        0 => 0.0,
+        n => f32::from(n) * (DOT_D + DOT_GAP) + DOT_END - DOT_GAP,
+    }
+}
+
+/// The closed island showing `m` in `body`, with the privacy dots at its
+/// right end: the microphone's, then the camera's outermost, level with
+/// the first row.
 pub fn draw(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
+    let room = dot_room(m, st);
+    if room == 0.0 {
+        draw_mode(ui, st, m, body);
+        return;
+    }
+    draw_mode(ui, st, m, Rect::new(body.x, body.y, body.w - room, body.h));
+    let cy = body.y + body.h.min(32.0) / 2.0;
+    let mut x = body.right() - DOT_END - DOT_D;
+    for (on, col) in [(st.camera_in_use, CAMERA_DOT), (st.mic_in_use, MIC_DOT)] {
+        if on {
+            ui.c.fill_rrect(Rect::new(x, cy - DOT_D / 2.0, DOT_D, DOT_D), DOT_D / 2.0, col);
+            x -= DOT_D + DOT_GAP;
+        }
+    }
+}
+
+fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     if ping_graph(m, st) {
         let top = Rect::new(body.x, body.y, body.w, (body.h - GRAPH_H).max(0.0));
         st.ui.ping_graph = false;
-        draw(ui, st, m, top);
+        draw_mode(ui, st, m, top);
         st.ui.ping_graph = true;
         draw_ping_graph(ui, st, Rect::new(body.x, top.bottom(), body.w, GRAPH_H));
         return;
@@ -1129,7 +1171,7 @@ pub fn prayer_stacked(st: &AppState) -> bool {
 /// and OK on a card like a notification's.
 fn draw_prayer_stacked(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let Some((top, g)) = prayer_top(st) else { return };
-    draw(ui, st, &top, Rect::new(body.x, body.y, body.w, g.h));
+    draw_mode(ui, st, &top, Rect::new(body.x, body.y, body.w, g.h));
     let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, PRAYER_ROW_H);
     ui.c.fill_rrect(row, row.h / 2.0, Color::rgba(0.12, 0.12, 0.12, 0.95));
     // The Pill and Diorama themes: their own prayer pill as the row.
@@ -1154,7 +1196,7 @@ fn draw_card_notice(ui: &mut Ui, st: &mut AppState, n: &Notice, body: Rect) {
     let top = card_top(st);
     let top_h = top.map_or(CARD_INSET, |(_, g)| g.h);
     if let Some((rest, _)) = top {
-        draw(ui, st, &rest, Rect::new(body.x, body.y, body.w, top_h));
+        draw_mode(ui, st, &rest, Rect::new(body.x, body.y, body.w, top_h));
     }
     let card = Rect::new(body.x + CARD_INSET, body.y + top_h, body.w - 2.0 * CARD_INSET, CARD_H);
     // Nearly opaque, whatever the island's own black (Smoke's lets the

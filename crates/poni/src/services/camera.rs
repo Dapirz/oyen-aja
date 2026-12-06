@@ -1,12 +1,15 @@
-//! Which app uses the camera, for the camera pop-up (Settings > Pop-ups >
-//! Camera on and off): what Windows itself writes for its privacy
-//! indicator, under `HKCU\...\CapabilityAccessManager\ConsentStore\webcam`
-//! (an app's key, packaged ones there and the others under `NonPackaged`,
-//! with `LastUsedTimeStart` and a `LastUsedTimeStop` of 0 while it's in use).
+//! Which app uses the camera or the microphone, for the camera pop-up
+//! (Settings > Pop-ups > Camera on and off) and the privacy dot: what
+//! Windows itself writes for its privacy indicator, under
+//! `HKCU\...\CapabilityAccessManager\ConsentStore\webcam` (and
+//! `...\microphone`): an app's key, packaged ones there and the others
+//! under `NonPackaged`, with `LastUsedTimeStart` and a `LastUsedTimeStop`
+//! of 0 while it's in use.
 //!
-//! A thread of its own, `poni-camera`, there only while the pop-up is on,
-//! sleeps on `RegNotifyChangeKeyValue` for that key and wakes when Windows
-//! writes there (an app took the camera or let it go); nothing polls.
+//! A thread of its own per device, `poni-camera` or `poni-mic`, there only
+//! while something needs it, sleeps on `RegNotifyChangeKeyValue` for that
+//! key and wakes when Windows writes there (an app took the device or let
+//! it go); nothing polls.
 
 use crate::events::{AppEvent, EventSink};
 use std::collections::BTreeSet;
@@ -18,7 +21,20 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
 
-const KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam";
+const KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\";
+
+/// What a watcher watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    Camera,
+    Microphone,
+}
+
+impl Device {
+    fn key(self) -> String {
+        format!("{KEY}{}", if self == Device::Camera { "webcam" } else { "microphone" })
+    }
+}
 
 /// The watcher; dropping it ends its thread.
 pub struct Camera {
@@ -27,10 +43,11 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn start(sink: EventSink) -> Option<Camera> {
+    pub fn start(sink: EventSink, device: Device) -> Option<Camera> {
         let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
         let stop_raw = stop.0 as isize;
-        let thread = std::thread::Builder::new().name("poni-camera".into()).spawn(move || watch(sink, HANDLE(stop_raw as *mut _))).ok()?;
+        let name = if device == Device::Camera { "poni-camera" } else { "poni-mic" };
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || watch(sink, HANDLE(stop_raw as *mut _), device)).ok()?;
         Some(Camera { stop: stop_raw, thread: Some(thread) })
     }
 }
@@ -50,10 +67,10 @@ impl Drop for Camera {
     }
 }
 
-fn watch(sink: EventSink, stop: HANDLE) {
+fn watch(sink: EventSink, stop: HANDLE, device: Device) {
     let mut key = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(KEY), 0, KEY_READ | KEY_NOTIFY, &mut key) }.is_err() {
-        crate::pwarn!("camera: Windows keeps no camera record here");
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(device.key()), 0, KEY_READ | KEY_NOTIFY, &mut key) }.is_err() {
+        crate::pwarn!("camera: Windows keeps no {device:?} record here");
         return;
     }
     let Ok(changed) = (unsafe { CreateEventW(None, false, false, PCWSTR::null()) }) else {
@@ -62,8 +79,9 @@ fn watch(sink: EventSink, stop: HANDLE) {
         }
         return;
     };
-    // What uses the camera now is the start, not news.
+    // What uses it now is the start, not news; the dot shows it.
     let mut using = in_use(key);
+    sink.send(AppEvent::InUse { device, any: !using.is_empty() });
     loop {
         if unsafe { RegNotifyChangeKeyValue(key, true, REG_NOTIFY_CHANGE_LAST_SET, changed, true) }.is_err() {
             break;
@@ -73,7 +91,12 @@ fn watch(sink: EventSink, stop: HANDLE) {
             break;
         }
         let now = in_use(key);
-        if let Some(app) = now.difference(&using).next() {
+        if now.is_empty() != using.is_empty() {
+            sink.send(AppEvent::InUse { device, any: !now.is_empty() });
+        }
+        if device != Device::Camera {
+            // The pop-up is the camera's only.
+        } else if let Some(app) = now.difference(&using).next() {
             sink.send(AppEvent::Camera { on: true, app: display_name(app) });
         } else if now.is_empty() && !using.is_empty() {
             let app = using.iter().next().map(|a| display_name(a)).unwrap_or_default();
