@@ -2657,9 +2657,11 @@ impl SelfTest {
                 let (px, py) = (((body.x + fw + 1.5) * scale).floor() as i32, ((body.y + body.h / 2.0) * scale).floor() as i32);
                 let [b, g, r, a] = frame.at(px, py);
                 let off = [r, g, b].iter().zip(ground).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
+                // (Not where a prayer countdown's glow tints the edge.)
+                let glows = scene == Scene::IqomahMusic;
                 checks.push(check(
                     "body-opaque-ground",
-                    a >= 254 && off <= 6,
+                    glows || (a >= 254 && off <= 6),
                     format!("pixel ({px}, {py}) = rgba({r}, {g}, {b}, {a}), ground rgb{ground:?}, 1.5 DIPs inside the frame at the left end"),
                 ));
             } else if crate::smoke::on(app.st.settings.theme) {
@@ -2731,7 +2733,15 @@ impl SelfTest {
             if picture {
                 let sight = Sight::of(&app.st, rest);
                 let origin = app.selftest_capture_rect();
-                diorama_checks(&frame, app.island_body(), (origin.left, origin.top), scale, &sight, crate::pill::diorama::geom(&app.st), &mut checks);
+                // The picture, without the Ping add-on's room after it.
+                let body = app.island_body();
+                let body = Rect::new(body.x, body.y, body.w - crate::pill::diorama::ping_room(&app.st), body.h);
+                diorama_checks(&frame, body, (origin.left, origin.top), scale, &sight, crate::pill::diorama::picture(&app.st), &mut checks);
+                // With the ping after it the island's outline is longer than
+                // the picture's capsule, which the size check still sees.
+                if crate::pill::diorama::ping_room(&app.st) > 0.0 {
+                    checks.retain(|c| c.name != "diorama-capsule");
+                }
                 // Nothing runs at rest: once painted, the picture waits for
                 // the minute tick. Only the rolling ball asks for frames.
                 checks.push(check(
@@ -2776,11 +2786,11 @@ impl SelfTest {
             checks.push(check("wrong-lyrics", at.is_some() == want, format!("the button {}, want it {}", if at.is_some() { "there" } else { "not there" }, if want { "there" } else { "away" })));
         }
         if scene == Scene::IqomahMusic {
-            // The song above, the countdown's row under it (a pill alone in the Pill theme).
+            // The song above, the countdown's row under it, in every theme.
             let (mode, _) = app.selftest_mode();
             let line = crate::activities::prayer_line(&app.st).unwrap_or_default();
             let body = app.island_body();
-            let stacked = crate::pill::on(app.st.settings.theme) || body.h > 60.0;
+            let stacked = body.h > 60.0;
             checks.push(check("iqomah-under-song", mode == Mode::Activity(crate::activities::Activity::Prayer) && line.starts_with("Iqomah in 9:") && stacked, format!("{mode:?}, {:.0}x{:.0} DIP: \"{line}\"", body.w, body.h)));
         }
         if scene == Scene::PrayerIqomah {

@@ -92,6 +92,9 @@ pub fn geom(m: &Mode, st: &AppState) -> Option<Geom> {
     match m {
         Mode::Idle => idle::geom(st),
         Mode::Activity(Activity::Media) => media::geom(st),
+        // A countdown under what else runs: the stack is the app's
+        // (`activities::prayer_top`), its parts are ours.
+        Mode::Activity(Activity::Prayer) if crate::activities::prayer_stacked(st) => None,
         Mode::Activity(a) => live::geom(*a, st),
         Mode::Hud(t) => hud::geom(*t, st),
         Mode::Notice => notice::geom(st),
@@ -112,6 +115,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) -> bool {
     match m {
         Mode::Idle => idle::draw(ui, st, body),
         Mode::Activity(Activity::Media) => media::draw(ui, st, body),
+        Mode::Activity(Activity::Prayer) if crate::activities::prayer_stacked(st) => false,
         Mode::Activity(a) => live::draw(ui, st, *a, body),
         Mode::Hud(t) => hud::draw(ui, st, *t, body),
         Mode::Notice => notice::draw(ui, st, body),

@@ -1001,14 +1001,16 @@ const PRAYER_ROW_H: f32 = 32.0;
 
 /// What runs above a prayer countdown's row (music, the timer, a meeting
 /// being recorded), and how big it is on its own; None when nothing else
-/// runs (the countdown is a pill of its own), and in the Pill theme, which
-/// draws the countdown its own way.
+/// runs (the countdown is a pill of its own). The same in every theme: the
+/// Pill and Diorama ones draw the top and the row their own way.
 fn prayer_top(st: &AppState) -> Option<(Mode, Geom)> {
-    if crate::pill::on(st.settings.theme) {
-        return None;
-    }
     let top = Mode::Activity(other_activity(st)?);
     Some((top, base_geom(&top, st)))
+}
+
+/// The prayer countdown is a row under what else runs (`prayer_top`).
+pub fn prayer_stacked(st: &AppState) -> bool {
+    prayer_top(st).is_some()
 }
 
 /// What else runs, then the countdown's row under it: the moon, the words
@@ -1018,7 +1020,10 @@ fn draw_prayer_stacked(ui: &mut Ui, st: &mut AppState, body: Rect) {
     draw(ui, st, &top, Rect::new(body.x, body.y, body.w, g.h));
     let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, PRAYER_ROW_H);
     ui.c.fill_rrect(row, row.h / 2.0, Color::rgba(0.12, 0.12, 0.12, 0.95));
-    draw_activity(ui, st, Activity::Prayer, row);
+    // The Pill and Diorama themes: their own prayer pill as the row.
+    if !(crate::pill::on(st.settings.theme) && crate::pill::live::draw(ui, st, Activity::Prayer, row)) {
+        draw_activity(ui, st, Activity::Prayer, row);
+    }
 }
 
 fn card_geom(st: &AppState) -> Geom {

@@ -210,9 +210,27 @@ fn timed(st: &AppState) -> bool {
     matches!(st.settings.idle_style, IdleStyle::Clock | IdleStyle::Status)
 }
 
-/// The resting pill's size, or `None` where it isn't the picture.
+/// The resting pill's size, or `None` where it isn't the picture: the
+/// picture, and the Ping add-on's time beside it.
 pub fn geom(st: &AppState) -> Option<Geom> {
+    picture(st).map(|g| Geom::new(g.w + ping_room(st), g.h, g.r))
+}
+
+/// The picture's own size.
+pub fn picture(st: &AppState) -> Option<Geom> {
     shows(st).then(|| Geom::new(studio_diorama::width(clock(st), badge(st)), studio_diorama::H, studio_diorama::H / 2.0))
+}
+
+/// Room after the picture for the Ping add-on's time, written on the
+/// island's own colour so the picture isn't painted again each second.
+const PING_ROOM: f32 = 54.0;
+
+pub fn ping_room(st: &AppState) -> f32 {
+    if timed(st) && st.ping_label().is_some() {
+        PING_ROOM
+    } else {
+        0.0
+    }
 }
 
 /// The time in the sky; Minimal is the place alone.
@@ -444,7 +462,15 @@ fn ball_rect(at: Rect, rest: Geom, lens: f32) -> Rect {
 /// Draw the resting pill as the picture. `false` = it isn't (another theme
 /// or look): Pill draws it.
 pub fn draw(ui: &mut Ui, st: &mut AppState, body: Rect) -> bool {
-    let Some(rest) = geom(st) else { return false };
+    let Some(rest) = picture(st) else { return false };
+    let room = ping_room(st);
+    if room > 0.0 {
+        if let Some((label, col)) = st.ping_label() {
+            let r = Rect::new(body.right() - room, body.y, room - 12.0, body.h.min(rest.h));
+            ui.c.text(&label, r, &crate::activities::ping_style(col).right());
+        }
+    }
+    let body = Rect::new(body.x, body.y, body.w - room, body.h);
     let m = moment(st);
     // The clock came round to where the ball was left: it follows the sun again.
     let now = minutes(&m);

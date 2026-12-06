@@ -33,6 +33,10 @@ const PCT_SLOT: f32 = 35.0;
 const PCT_GAP: f32 = 6.0;
 const MID_GAP: f32 = 16.0;
 const PCT_INK: Color = Color::white(0.55);
+/// The Ping add-on's time ("23 ms") after the clock: its slot (as wide as
+/// "999 ms") and the gap before it.
+const PING_SLOT: f32 = 44.0;
+const PING_GAP: f32 = 10.0;
 /// Minimal: a small blank capsule, nothing in it but something to hover.
 const MINIMAL_W: f32 = 96.0;
 const MINIMAL_H: f32 = 24.0;
@@ -100,11 +104,12 @@ fn battery_state(st: &AppState) -> Option<(u8, bool)> {
 
 fn clock_width(st: &AppState) -> f32 {
     let h24 = st.settings.use_24h;
+    let ping = if st.ping_label().is_some() { PING_GAP + PING_SLOT } else { 0.0 };
     if battery_state(st).is_none() {
-        return if h24 { CLOCK_W } else { CLOCK_12H_W };
+        return if h24 { CLOCK_W } else { CLOCK_12H_W } + ping;
     }
     let time = if h24 { TIME_SLOT } else { TIME_12H_SLOT };
-    (SIDE + time + MID_GAP + PCT_SLOT + PCT_GAP + BATTERY_W + SIDE).round()
+    (SIDE + time + ping + MID_GAP + PCT_SLOT + PCT_GAP + BATTERY_W + SIDE).round()
 }
 
 /// "13:27" at the left end, "99%" and the battery at the right one (ref2).
@@ -112,12 +117,28 @@ fn clock_width(st: &AppState) -> f32 {
 fn draw_clock(ui: &mut Ui, st: &AppState, body: Rect) {
     let time = fmt_clock(&st.local, st.settings.use_24h);
     let ts = TextStyle::headline().tabular().color(Color::white(1.0));
+    let ping = st.ping_label();
+    let ping_w = |ui: &mut Ui, (label, col): &(String, Color)| ui.c.measure(label, &crate::activities::ping_style(*col), 200.0).0;
     let Some((percent, charging)) = battery_state(st) else {
-        ui.c.text(&time, body, &ts.center());
+        match &ping {
+            // The time and the ping together in the middle.
+            Some(p) => {
+                let (tw, _) = ui.c.measure(&time, &ts, 400.0);
+                let pw = ping_w(ui, p);
+                let x = body.center().x - (tw + PING_GAP + pw) / 2.0;
+                ui.c.text(&time, Rect::new(x, body.y, tw + 2.0, body.h), &ts);
+                ui.c.text(&p.0, Rect::new(x + tw + PING_GAP, body.y, pw + 2.0, body.h), &crate::activities::ping_style(p.1));
+            }
+            None => ui.c.text(&time, body, &ts.center()),
+        }
         return;
     };
     let (tw, _) = ui.c.measure(&time, &ts, 400.0);
     ui.c.text(&time, Rect::new(body.x + SIDE, body.y, tw + 2.0, body.h), &ts);
+    if let Some(p) = &ping {
+        let x = body.x + SIDE + if st.settings.use_24h { TIME_SLOT } else { TIME_12H_SLOT } + PING_GAP;
+        ui.c.text(&p.0, Rect::new(x, body.y, PING_SLOT, body.h), &crate::activities::ping_style(p.1));
+    }
 
     let cy = body.center().y;
     let glyph = Rect::new(body.right() - SIDE - BATTERY_W, cy - BATTERY_H / 2.0, BATTERY_W, BATTERY_H);
