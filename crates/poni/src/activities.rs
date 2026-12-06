@@ -245,10 +245,6 @@ fn clock_badge(st: &AppState) -> Option<ClockBadge> {
 
 /// The island's size for `m`: what the theme lays out, times the closed
 /// island's scale (Settings > Island > Size when closed) while closed.
-/// A second row under a notice or the prayer countdown, while a song sings:
-/// its line, so the music keeps showing under what came up (two at once,
-/// at most).
-const STACK_ROW: f32 = 26.0;
 /// How long a prayer's moment glows round the island's edge.
 pub const GLOW_S: f64 = 4.0;
 /// The glow's colour: a warm orange, whatever the theme.
@@ -260,20 +256,47 @@ thread_local! {
     static COUNTDOWN_SEEN: std::cell::Cell<(i64, f64)> = const { std::cell::Cell::new((i64::MIN, 0.0)) };
 }
 
-/// `m` shows the line being sung in a row under it: a notice (not a
-/// notification's card, which has its own) or the prayer countdown, while
-/// a song with synced lyrics plays. The Pill theme draws its own pills.
-pub fn stacks(m: &Mode, st: &AppState) -> bool {
-    let top = match m {
-        Mode::Notice => !notice_card(st),
-        // Volume and brightness too, as Poni stacks them over the music.
-        Mode::Hud(HudTag::Volume | HudTag::Brightness) => true,
-        _ => false,
-    };
-    top && !crate::pill::on(st.settings.theme)
-        && st.settings.show_media_activity
-        && st.media.as_ref().is_some_and(|x| x.is_playing())
-        && crate::pill::lyric::sings(st)
+/// A pop-up (volume, brightness, Caps Lock, the keyboard's language, the
+/// microphone, the camera, charging, Bluetooth, the island's lock) or one
+/// of the app's own notices (a prayer's adzan or iqomah, Focus, a
+/// reminder) never takes the place of what runs (music, the timer, a
+/// meeting being recorded): that stays on top, and the pop-up comes as a
+/// row under it, as another app's notification card does. What runs and
+/// how big it is on its own; None when nothing runs (the pop-up is the
+/// island) or for a notification's card, which stacks its own way. A
+/// prayer countdown gives its row to the pop-up and comes back after.
+pub fn popup_top(m: &Mode, st: &AppState) -> Option<(Mode, Geom)> {
+    match m {
+        Mode::Hud(_) => {}
+        Mode::Notice if !notice_card(st) => {}
+        _ => return None,
+    }
+    let top = Mode::Activity(other_activity(st)?);
+    Some((top, base_geom(&top, st)))
+}
+
+/// The pop-up's row under what runs: as big as the pop-up on its own in
+/// this theme, inside the island's edge.
+fn popup_geom(m: &Mode, st: &AppState, top: Geom) -> Geom {
+    let row = base_geom(m, st);
+    Geom::new(top.w.max(row.w + 2.0 * CARD_INSET), top.h + row.h + CARD_INSET, 24.0)
+}
+
+/// What runs, then the pop-up's row under it on a grey like a
+/// notification's card, drawn as the theme draws the pop-up alone.
+fn draw_popup_stacked(ui: &mut Ui, st: &mut AppState, m: &Mode, top: (Mode, Geom), body: Rect) {
+    let (rest, g) = top;
+    draw_mode(ui, st, &rest, Rect::new(body.x, body.y, body.w, g.h));
+    let row_h = (body.h - g.h - CARD_INSET).max(0.0);
+    let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, row_h);
+    ui.c.fill_rrect(row, (row.h / 2.0).min(22.0), Color::rgba(0.12, 0.12, 0.12, 0.95));
+    if crate::pill::draw(ui, st, m, row) {
+        return;
+    }
+    match m {
+        Mode::Hud(_) => draw_hud(ui, st, row),
+        _ => draw_notice(ui, st, row),
+    }
 }
 
 /// Since when the island glows for a prayer (its countdown's first
@@ -326,10 +349,10 @@ fn draw_glow(ui: &mut Ui, body: Rect, since: f64) {
 }
 
 pub fn geom(m: &Mode, st: &AppState) -> Geom {
-    let mut g = base_geom(m, st);
-    if stacks(m, st) {
-        g = Geom::new(g.w.max(crate::pill::media::fit_w()), g.h + STACK_ROW, g.r.max(20.0));
-    }
+    let mut g = match popup_top(m, st) {
+        Some((_, top)) => popup_geom(m, st, top),
+        None => base_geom(m, st),
+    };
     // The ping's graph under it.
     if ping_graph(m, st) {
         g = Geom::new(g.w.max(GRAPH_MIN_W), g.h + GRAPH_H, g.r.min(20.0));
@@ -441,6 +464,10 @@ fn hidden_strip() -> Geom {
 /// Needs continuous ambient frames (near 60 fps): animated equalizer while music plays.
 /// A paused (lingering) pill is static.
 pub fn is_live(m: &Mode, st: &AppState) -> bool {
+    // A pop-up under what runs: that keeps moving.
+    if let Some((top, _)) = popup_top(m, st) {
+        return is_live(&top, st);
+    }
     if let Some(live) = crate::pill::is_live(m, st) {
         return live;
     }
@@ -480,11 +507,9 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
             consider(end);
         }
     }
-    // A line under a notice or the countdown changes as the song goes on.
-    if stacks(m, st) {
-        if let Some(t) = crate::pill::lyric::next_wake(st) {
-            consider(t);
-        }
+    // What runs above a pop-up's row changes on its own as before.
+    if let Some(t) = popup_top(m, st).and_then(|(top, _)| next_wake(&top, st)) {
+        consider(t);
     }
     if *m == Mode::Activity(Activity::Media) {
         consider(st.ui.peek_until);
@@ -572,23 +597,23 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
         draw_ping_graph(ui, st, Rect::new(body.x, top.bottom(), body.w, GRAPH_H));
         return;
     }
+    if let Some(top) = popup_top(m, st) {
+        draw_popup_stacked(ui, st, m, top, body);
+        if let Some(since) = glow_since(m, st) {
+            draw_glow(ui, body, since);
+        }
+        return;
+    }
     if crate::pill::draw(ui, st, m, body) {
         return;
     }
-    // Two at once: what came up on top, the line being sung under it.
-    let stacked = stacks(m, st);
-    let top = if stacked { Rect::new(body.x, body.y, body.w, (body.h - STACK_ROW).max(0.0)) } else { body };
     match m {
         Mode::Idle => draw_idle(ui, st, body),
         Mode::Activity(Activity::Prayer) if prayer_top(st).is_some() => draw_prayer_stacked(ui, st, body),
-        Mode::Activity(a) => draw_activity(ui, st, *a, top),
-        Mode::Hud(_) => draw_hud(ui, st, top),
-        Mode::Notice => draw_notice(ui, st, top),
+        Mode::Activity(a) => draw_activity(ui, st, *a, body),
+        Mode::Hud(_) => draw_hud(ui, st, body),
+        Mode::Notice => draw_notice(ui, st, body),
         Mode::Expanded(_) | Mode::Aside => {}
-    }
-    if stacked {
-        let row = Rect::new(body.x, top.bottom() - 6.0, body.w, STACK_ROW);
-        crate::pill::media::middle(ui, st, row, body.x + 16.0, body.right() - 16.0, 1.0, body.w - 32.0);
     }
     if let Some(since) = glow_since(m, st) {
         draw_glow(ui, body, since);

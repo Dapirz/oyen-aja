@@ -320,6 +320,8 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
             | Scene::PrayerIqomah
             | Scene::IqomahMusic
             | Scene::IqomahMessage
+            | Scene::CountdownMusic
+            | Scene::AdzanMusic
     );
     if !on {
         st.prayer = PrayerState::default();
@@ -364,8 +366,9 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
         None => ashar - 8 * 60 - st.unix,
     };
     st.prayer.handled_until = Some(st.prayer_now());
-    st.prayer.adzan = scene == Scene::PrayerNotice;
-    if scene == Scene::PrayerNotice {
+    let adzan = matches!(scene, Scene::PrayerNotice | Scene::AdzanMusic);
+    st.prayer.adzan = adzan;
+    if adzan {
         let place = st.prayer.place.as_ref().map_or(String::new(), |p| p.label.clone());
         st.notice = Some(Notice {
             icon: Icon::Moon,
@@ -538,6 +541,12 @@ enum Scene {
     NetSpeed,
     /// An app on the camera and one on the microphone: the privacy dots.
     PrivacyDot,
+    /// Pop-ups under what runs: the countdown before an adzan and the
+    /// adzan's notice over a song, volume over a song, Caps Lock over Focus.
+    CountdownMusic,
+    AdzanMusic,
+    VolumeMusic,
+    CapsTimer,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -603,7 +612,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Press the phone button, scan the code, and the file is on your phone. \
 No cable, no account, nothing to install on the phone.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 75] = [
+const SCENES: [Scene; 79] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -707,6 +716,10 @@ const SCENES: [Scene; 75] = [
     Scene::PingGraph,
     Scene::NetSpeed,
     Scene::PrivacyDot,
+    Scene::CountdownMusic,
+    Scene::AdzanMusic,
+    Scene::VolumeMusic,
+    Scene::CapsTimer,
 ];
 
 impl Scene {
@@ -781,6 +794,10 @@ impl Scene {
             Scene::PingGraph => "ping-graph".into(),
             Scene::NetSpeed => "net-speed".into(),
             Scene::PrivacyDot => "privacy-dot".into(),
+            Scene::CountdownMusic => "prayer-countdown-music".into(),
+            Scene::AdzanMusic => "prayer-notice-music".into(),
+            Scene::VolumeMusic => "volume-over-music".into(),
+            Scene::CapsTimer => "caps-over-timer".into(),
         }
     }
 
@@ -813,7 +830,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -832,7 +849,7 @@ impl Scene {
     }
 
     fn timer_running(self) -> bool {
-        matches!(self, Scene::Timer | Scene::MediaTimer) || self.expanded()
+        matches!(self, Scene::Timer | Scene::MediaTimer | Scene::CapsTimer) || self.expanded()
     }
 }
 
@@ -2229,12 +2246,13 @@ impl SelfTest {
 
         let until = now + 30.0;
         st.hud = match scene {
-            Scene::VolumeHud | Scene::AsideHud => Some(Hud { kind: HudKind::Volume { level: 0.64, muted: false }, until }),
+            Scene::VolumeHud | Scene::AsideHud | Scene::VolumeMusic => Some(Hud { kind: HudKind::Volume { level: 0.64, muted: false }, until }),
             Scene::ChargingHud => Some(Hud { kind: HudKind::Charging { percent: 76, plugged: true }, until }),
             Scene::BluetoothHud => {
                 Some(Hud { kind: HudKind::Bluetooth { name: "Sound Buds".into(), connected: true, battery: Some(80), audio: true }, until })
             }
             Scene::LowBatteryHud => Some(Hud { kind: HudKind::LowBattery { percent: LOW_BATTERY }, until }),
+            Scene::CapsTimer => Some(Hud { kind: HudKind::Lock { key: "Caps Lock", on: true }, until }),
             _ => None,
         };
         st.notice = match scene {
@@ -2689,7 +2707,7 @@ impl SelfTest {
                 let [b, g, r, a] = frame.at(px, py);
                 let off = [r, g, b].iter().zip(ground).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
                 // (Not where a prayer countdown's glow tints the edge.)
-                let glows = scene == Scene::IqomahMusic;
+                let glows = matches!(scene, Scene::IqomahMusic | Scene::CountdownMusic | Scene::AdzanMusic);
                 checks.push(check(
                     "body-opaque-ground",
                     glows || (a >= 254 && off <= 6),
@@ -2828,6 +2846,21 @@ impl SelfTest {
             let body = app.island_body();
             let stacked = body.h > 60.0;
             checks.push(check("iqomah-under-song", mode == Mode::Activity(crate::activities::Activity::Prayer) && line.starts_with("Iqomah in 9:") && stacked, format!("{mode:?}, {:.0}x{:.0} DIP: \"{line}\"", body.w, body.h)));
+        }
+        if matches!(scene, Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::CapsTimer) {
+            // What came up is a row under what runs, which stays on top.
+            use crate::activities::Activity;
+            let (mode, _) = app.selftest_mode();
+            let body = app.island_body();
+            let (want, top) = match scene {
+                Scene::CountdownMusic => (Mode::Activity(Activity::Prayer), crate::activities::prayer_stacked(&app.st)),
+                Scene::AdzanMusic => (Mode::Notice, crate::activities::popup_top(&mode, &app.st).is_some_and(|(t, _)| t == Mode::Activity(Activity::Media))),
+                Scene::VolumeMusic => (Mode::Hud(crate::activities::HudTag::Volume), crate::activities::popup_top(&mode, &app.st).is_some_and(|(t, _)| t == Mode::Activity(Activity::Media))),
+                _ => (Mode::Hud(crate::activities::HudTag::Lock), crate::activities::popup_top(&mode, &app.st).is_some_and(|(t, _)| t == Mode::Activity(Activity::Timer))),
+            };
+            let line = crate::activities::prayer_line(&app.st).unwrap_or_default();
+            let words = scene != Scene::CountdownMusic || line.starts_with("Ashar in ");
+            checks.push(check("stacked-under", mode == want && top && words && body.h > 60.0, format!("{mode:?} (want {want:?}), under what runs {top}, {:.0}x{:.0} DIP, \"{line}\"", body.w, body.h)));
         }
         if scene == Scene::PrayerIqomah {
             let line = crate::activities::prayer_line(&app.st).unwrap_or_default();
