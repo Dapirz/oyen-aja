@@ -95,6 +95,9 @@ pub struct Settings {
     /// stays where it is (a game's clicks near the top edge moved it). The
     /// Position row in Settings still moves it.
     pub lock_position: bool,
+    /// Ctrl+Alt+I locks the island and unlocks it: locked, it doesn't open
+    /// and every click goes through it (a game's clicks near the top edge).
+    pub lock_shortcut: bool,
     /// The closed island's size, everything on it with it, in percent of
     /// its own (80..=150). The open island keeps `expanded_width`.
     pub island_scale_pct: u32,
@@ -309,6 +312,7 @@ impl Default for Settings {
             monitor: MonitorChoice::Primary,
             island_x: None,
             lock_position: false,
+            lock_shortcut: true,
             island_scale_pct: 100,
             smoke_opacity_pct: 55,
             make_way: false,

@@ -98,6 +98,8 @@ const MAKE_WAY_MARGIN: f32 = 12.0;
 const GLASS_COPY_MARGIN: f32 = 40.0;
 /// Alt+Shift+S pauses and resumes the Script page's reading from any app.
 const HOTKEY_SCRIPT: i32 = 2;
+/// Ctrl+Alt+I: lock the island or unlock it (Settings > Island).
+const HOTKEY_LOCK: i32 = 3;
 /// Raises that follow a new foreground window, and their spacing.
 const RAISE_REPEATS: u8 = 4;
 const RAISE_INTERVAL_MS: u32 = 500;
@@ -325,7 +327,7 @@ fn run_deferred(d: Deferred) {
             let Some((helper, items)) = with_app(|app| {
                 // Right-clicked on the open island (the tray's menu leaves it as it is).
                 app.menu_open = app.expanded && app.hovering;
-                (app.helper, tray::menu_items(&app.st.settings, app.st.pinned))
+                (app.helper, tray::menu_items(&app.st.settings, app.st.pinned, app.island_locked))
             }) else {
                 return;
             };
@@ -508,6 +510,11 @@ pub struct App {
     mic_muted: Option<bool>,
     /// Who uses the camera, watched while its pop-up is on.
     camera: Option<services::camera::Camera>,
+    /// Locked (Ctrl+Alt+I or the tray): the island doesn't open and takes
+    /// no clicks, until unlocked. Not kept: Hihu starts unlocked.
+    island_locked: bool,
+    /// Ctrl+Alt+I is registered.
+    lock_hotkey: bool,
     /// Who uses the microphone, watched while the privacy dot is on.
     mic_watch: Option<services::camera::Camera>,
     /// Looks left for a language switch after its keys.
@@ -718,6 +725,8 @@ impl App {
             mic_muted: None,
             camera: None,
             mic_watch: None,
+            island_locked: false,
+            lock_hotkey: false,
             language_looks: 0,
             osd_looks: 0,
             agenda_done: 0,
@@ -736,6 +745,7 @@ impl App {
         if !fake {
             services::power::register_brightness(self.helper);
             self.sync_keys();
+            self.sync_lock_hotkey();
             // Reminders from now on (one missed while Hihu was closed is past).
             self.agenda_done = self.local_minute();
             self.agenda_schedule();
@@ -808,6 +818,12 @@ impl App {
         self.save_screentime(false);
         self.settings_win = None;
         self.set_script_hotkey(false);
+        if self.lock_hotkey {
+            unsafe {
+                let _ = UnregisterHotKey(self.helper, HOTKEY_LOCK);
+            }
+            self.lock_hotkey = false;
+        }
         self.glass.stop(self.hwnd, &mut self.gfx);
         if let Some(p) = self.phone.take() {
             p.stop();
@@ -1502,6 +1518,11 @@ impl App {
                 self.request_frame();
                 Some(LRESULT(0))
             }
+            WM_HOTKEY if wp.0 == HOTKEY_LOCK as usize => {
+                self.st.now = clock::mono();
+                self.toggle_lock();
+                Some(LRESULT(0))
+            }
             WM_HOTKEY if wp.0 == HOTKEY_SCRIPT as usize => {
                 self.st.now = clock::mono();
                 pages::script::toggle(&mut self.st);
@@ -2111,6 +2132,9 @@ impl App {
         if (before.hud_volume_keys, before.hud_locks, before.hud_language, before.hud_camera, before.privacy_dot) != (s.hud_volume_keys, s.hud_locks, s.hud_language, s.hud_camera, s.privacy_dot) && self.selftest.is_none() {
             self.sync_keys();
         }
+        if before.lock_shortcut != self.st.settings.lock_shortcut && self.selftest.is_none() {
+            self.sync_lock_hotkey();
+        }
         // Which apps show (Every app, a switch), or Hide Windows' pop-ups.
         if before.notifications.every_app != self.st.settings.notifications.every_app
             || before.notifications.hide_banners != self.st.settings.notifications.hide_banners
@@ -2137,6 +2161,7 @@ impl App {
         let before = self.st.settings.clone();
         match cmd {
             TogglePinned => self.st.pinned = !self.st.pinned,
+            ToggleLock => self.toggle_lock(),
             ShowSettings => self.show_settings(&mut Vec::new()),
             ToggleAutostart => {
                 let on = crate::autostart::is_enabled();
@@ -2561,8 +2586,8 @@ impl App {
 
     /// (Re)start the hover dwell from `p`.
     fn arm_hover(&mut self, p: Point) {
-        // Set to open on a click: resting on it does nothing.
-        if self.st.settings.open_on_click {
+        // Set to open on a click (or locked): resting on it does nothing.
+        if self.st.settings.open_on_click || self.island_locked {
             return;
         }
         self.hover_arm = Some(p);
@@ -2711,6 +2736,42 @@ impl App {
             // a full-screen app is not raised by showing it.
             self.start_raises();
         }
+    }
+
+    /// Ctrl+Alt+I is Hihu's while Settings > Island says so.
+    fn sync_lock_hotkey(&mut self) {
+        let on = self.st.settings.lock_shortcut;
+        if on == self.lock_hotkey {
+            return;
+        }
+        unsafe {
+            if on {
+                match RegisterHotKey(self.helper, HOTKEY_LOCK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'I')) {
+                    Ok(()) => self.lock_hotkey = true,
+                    Err(e) => pwarn!("lock: Ctrl+Alt+I is taken ({e})"),
+                }
+            } else {
+                let _ = UnregisterHotKey(self.helper, HOTKEY_LOCK);
+                self.lock_hotkey = false;
+            }
+        }
+    }
+
+    /// Lock the island or unlock it. Locked, it closes, doesn't open on the
+    /// pointer, and its hit mask is empty, so every click goes to what's
+    /// under it; a pop-up says which, over a full-screen app too.
+    fn toggle_lock(&mut self) {
+        self.island_locked = !self.island_locked;
+        let locked = self.island_locked;
+        if locked {
+            self.st.pinned = false;
+            self.cancel_hover();
+            self.collapse();
+        }
+        pinfo!("island: {}", if locked { "locked" } else { "unlocked" });
+        self.st.show_hud(HudKind::Lock { key: "Island lock", on: locked }, 1.4);
+        self.sync_fullscreen_hud();
+        self.request_frame();
     }
 
     /// Alt+Shift+S belongs to Poni only while the Script page can read.
@@ -3556,6 +3617,10 @@ impl App {
 
     /// Where the window takes the mouse now (see [`hit_mask_for`]).
     fn hit_mask(&self) -> HitMask {
+        // Locked: nothing on the closed island takes the pointer.
+        if self.island_locked && !self.expanded {
+            return HitMask { rect: None, notch: None, pill: None };
+        }
         hit_mask_for(&self.island, self.cx, self.expanded, self.rests_hidden())
     }
 

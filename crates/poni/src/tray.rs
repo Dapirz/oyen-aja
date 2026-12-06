@@ -52,6 +52,8 @@ impl Tray {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuCmd {
     TogglePinned,
+    /// Lock the island (it doesn't open, clicks go through) or unlock it.
+    ToggleLock,
     ToggleAutostart,
     /// "Settings…": the Settings window.
     ShowSettings,
@@ -72,11 +74,13 @@ fn item(label: &str, cmd: MenuCmd, checked: bool) -> MenuItem {
 }
 
 /// The tray's menu: short, as everything else is in Settings.
-pub fn menu_items(_s: &Settings, pinned: bool) -> Vec<MenuItem> {
+pub fn menu_items(s: &Settings, pinned: bool, locked: bool) -> Vec<MenuItem> {
+    let lock = if s.lock_shortcut { "Lock island\tCtrl+Alt+I" } else { "Lock island" };
     vec![
         item("Settings\u{2026}", MenuCmd::ShowSettings, false),
         MenuItem::Separator,
         item("Keep island open", MenuCmd::TogglePinned, pinned),
+        item(lock, MenuCmd::ToggleLock, locked),
         item("Start with Windows", MenuCmd::ToggleAutostart, crate::autostart::is_enabled()),
         MenuItem::Separator,
         item(&format!("Quit {}", crate::version::APP_NAME), MenuCmd::Quit, false),
@@ -150,13 +154,13 @@ mod tests {
 
     #[test]
     fn the_menu_is_short_and_settings_has_the_rest() {
-        let cmds: Vec<MenuCmd> = menu_items(&Settings::default(), false)
+        let cmds: Vec<MenuCmd> = menu_items(&Settings::default(), false, false)
             .into_iter()
             .filter_map(|i| match i {
                 MenuItem::Item { cmd, .. } => Some(cmd),
                 MenuItem::Separator => None,
             })
             .collect();
-        assert_eq!(cmds, [MenuCmd::ShowSettings, MenuCmd::TogglePinned, MenuCmd::ToggleAutostart, MenuCmd::Quit]);
+        assert_eq!(cmds, [MenuCmd::ShowSettings, MenuCmd::TogglePinned, MenuCmd::ToggleLock, MenuCmd::ToggleAutostart, MenuCmd::Quit]);
     }
 }

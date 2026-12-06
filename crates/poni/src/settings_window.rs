@@ -348,6 +348,7 @@ pub enum Key {
     HudBrightness,
     HudMic,
     HudCamera,
+    LockShortcut,
     PrivacyDot,
     OpenOn,
     HudOverFullscreen,
@@ -559,6 +560,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             }
             shows.push(item(Key::Position, "Position", Some("Across the top edge; 50 % is the middle"), Ctl::Stepper(position_text(s.island_x))));
             shows.push(switch(Key::LockPosition, "Lock position", Some("Dragging the island doesn't move it"), s.lock_position));
+            shows.push(switch(Key::LockShortcut, "Lock with Ctrl+Alt+I", Some("Locked, it doesn't open and clicks go through it; again to unlock"), s.lock_shortcut));
             shows.push(item(Key::Fullscreen, "In full-screen apps", Some("Games and videos that fill the screen"), Ctl::Choice(names(&FULLSCREEN), chosen(&FULLSCREEN, s.hide_in_fullscreen))));
             // Smoke's transparency, by its size (Appearance has no room left).
             let smoke = (s.theme == Theme::Smoke)
@@ -884,6 +886,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::Position if step != 0 => s.island_x = poni_core::spot::nudge(s.island_x, step),
         Key::Position => return,
         Key::LockPosition => s.lock_position = !s.lock_position,
+        Key::LockShortcut => s.lock_shortcut = !s.lock_shortcut,
         Key::SmokeOpacity => match act {
             Act::Pick(i) if i < SMOKE_OPACITY.len() => s.smoke_opacity_pct = SMOKE_OPACITY[i].0,
             _ => return,
