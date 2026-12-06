@@ -2717,10 +2717,14 @@ impl SelfTest {
                 // Smoke: black, as translucent as the theme says (closed or open).
                 let s = &app.st.settings;
                 let want = [crate::smoke::alpha_closed(s), crate::smoke::alpha_open(s)].map(|k| (k * 255.0).round() as u8);
-                let ok = r.max(g).max(b) <= 2 && want.iter().any(|w| a.abs_diff(*w) <= 4);
-                checks.push(check("body-smoke-ground", ok, format!("pixel ({cx}, {top}) = rgba({r}, {g}, {b}, {a}), want black at alpha {want:?}")));
+                // (Premultiplied: the cover's shade at the pixel's own alpha.)
+                let shade = app.selftest_ground(Color::black(1.0));
+                let tint = [shade.r, shade.g, shade.b].map(|v| (v * f32::from(a)).round() as u8);
+                let off = [r, g, b].iter().zip(tint).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
+                let ok = off <= 3 && want.iter().any(|w| a.abs_diff(*w) <= 4);
+                checks.push(check("body-smoke-ground", ok, format!("pixel ({cx}, {top}) = rgba({r}, {g}, {b}, {a}), want rgb{tint:?} at alpha {want:?}")));
             } else {
-                let ground = rgb8(crate::pill::look(&app.st, false).ground);
+                let ground = rgb8(app.selftest_ground(crate::pill::look(&app.st, false).ground));
                 let off = [r, g, b].iter().zip(ground).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
                 let inside = if pill { ", 3 DIPs inside the floating body" } else { "" };
                 checks.push(check(
@@ -2861,6 +2865,14 @@ impl SelfTest {
             let line = crate::activities::prayer_line(&app.st).unwrap_or_default();
             let words = scene != Scene::CountdownMusic || line.starts_with("Ashar in ");
             checks.push(check("stacked-under", mode == want && top && words && body.h > 60.0, format!("{mode:?} (want {want:?}), under what runs {top}, {:.0}x{:.0} DIP, \"{line}\"", body.w, body.h)));
+        }
+        if matches!(scene, Scene::Media | Scene::Timer) {
+            // The cover's shade with the song on the closed island (Classic,
+            // Smoke and Pill), none without it.
+            let themed = !matches!(self.theme, Theme::Glass | Theme::Diorama);
+            let k = app.selftest_tint();
+            let want = scene == Scene::Media && themed;
+            checks.push(check("cover-tint", if want { k > 0.99 } else { k == 0.0 }, format!("{k:.2} of the cover's shade, want {}", if want { "all" } else { "none" })));
         }
         if scene == Scene::PrayerIqomah {
             let line = crate::activities::prayer_line(&app.st).unwrap_or_default();

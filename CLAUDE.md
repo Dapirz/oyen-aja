@@ -54,6 +54,7 @@ Per area. Semua add-on punya switch di halaman Add-ons; yang mati tidak jalan sa
 ### Music
 - SMTC, lirik sinkron (LRCLIB), bacaan latin, lirik Apple Music (token ditempel di Settings → Music and lyrics).
 - Two rows (bawaan nyala) di Classic, Smoke, Glass (`smoke::two_rows`): cover, jam (bisa dimatikan: Clock), equalizer, lalu lirik; progress bar di tepi bawah dengan warna equalizer. Ukuran 300–680 × 60.
+- Cover's colour (Settings → Music and lyrics, `cover_tint`, bawaan nyala): selama lagu tampil di island tertutup (sendiri atau di atas pop-up, kartu notifikasi, countdown sholat; `activities::song_shows`), hitamnya island diberi 24 % warna cover (`art_color`, dihitung sekali per cover), masuk/keluar dan pindah lagu berbaur 0,45 dtk (`App::step_tint`, `tinted`). Classic, Smoke (alpha tetap), Pill; tidak di Glass dan Diorama. Selftest `cover-tint`.
 - Lebar ikut baris lirik sekarang: membesar 0,45 dtk sebelum baris yang lebih panjang (`lyric::upcoming`), mengecil bersama baris pendek; maks 680 (`pill::media::MAX_W`), jendela island ikut selebar itu.
 - Lirik salah: hover kolom lirik, klik **Wrong lyrics?** (hanya lirik LRCLIB) untuk salinan LRCLIB lain, terbaik dulu lalu berputar (`lrclib::next_copy`); pilihan dan id yang ditolak disimpan di file cache lagu (`tried`).
 - Halaman Music: scroll di atas lirik sinkron menggeser ke bait lain (1 baris per notch, `lyric_browse`), klik baris untuk loncat ke sana; 3 dtk tanpa scroll kembali ke baris yang dinyanyikan.

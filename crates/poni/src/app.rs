@@ -369,6 +369,10 @@ pub struct App {
     adzan: services::adzan::AdzanPlayer,
     /// The glass was still changing on the last frame (turning light or dark).
     glass_moving: bool,
+    /// The cover's shade in the closed island's black (Settings > Music and
+    /// lyrics > Cover's colour): the colour, and how much of it shows now
+    /// (0..=1), easing in and out over [`TINT_S`].
+    tint: (Color, f32),
     /// Animation time of the last frame (the vblank it was shown on).
     last_frame_t: f64,
     /// The window: a fixed-size surface the island is drawn in, centred on
@@ -601,7 +605,56 @@ fn outgoing_left(age: f64) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// The cover's shade eases in or out over this long (a new song's colour
+/// too), so the island's black never jumps.
+const TINT_S: f32 = 0.45;
+/// How much of the cover's colour goes into the black at most: enough to
+/// see, dark enough that white words stay as readable as on black.
+const TINT_MIX: f32 = 0.24;
+
+/// `ground` with `tint`'s share of the cover's colour (its own alpha kept:
+/// Smoke stays as see-through as it is).
+fn tinted(ground: Color, tint: (Color, f32)) -> Color {
+    let (c, k) = tint;
+    if k <= 0.0 {
+        return ground;
+    }
+    let k = k * TINT_MIX;
+    Color::rgba(ground.r + (c.r - ground.r) * k, ground.g + (c.g - ground.g) * k, ground.b + (c.b - ground.b) * k, ground.a)
+}
+
 impl App {
+    /// Ease the cover's shade toward what `mode` shows: the song's cover
+    /// colour while the song is on the closed island (Classic, Smoke and
+    /// Pill: Glass is the screen behind, Diorama its picture). True while it
+    /// still moves, for one more frame.
+    fn step_tint(&mut self, mode: Mode, dt: f32) -> bool {
+        let theme = self.st.settings.theme;
+        let fits = self.st.settings.cover_tint && !matches!(theme, poni_core::settings::Theme::Glass | poni_core::settings::Theme::Diorama);
+        let want = self.st.media.as_ref().and_then(|m| m.art_color).filter(|_| fits && activities::song_shows(&mode, &self.st));
+        let (mut c, mut k) = self.tint;
+        let step = dt / TINT_S;
+        match want {
+            // A new song's colour: the old one blends into it as it shows.
+            Some(w) => {
+                if k <= 0.0 {
+                    c = w;
+                } else if c != w {
+                    let t = (step * 1.5).min(1.0);
+                    c = Color::rgba(c.r + (w.r - c.r) * t, c.g + (w.g - c.g) * t, c.b + (w.b - c.b) * t, 1.0);
+                    if (c.r - w.r).abs() + (c.g - w.g).abs() + (c.b - w.b).abs() < 0.01 {
+                        c = w;
+                    }
+                }
+                k = (k + step).min(1.0);
+            }
+            None => k = (k - step).max(0.0),
+        }
+        let moving = (c, k) != self.tint;
+        self.tint = (c, k);
+        moving
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         hwnd: HWND,
@@ -654,6 +707,7 @@ impl App {
             glass: crate::glass::Glass::new(services::apps_use_light_theme()),
             adzan: Default::default(),
             glass_moving: false,
+            tint: (Color::black(1.0), 0.0),
             last_frame_t: 0.0,
             surface: Surface::default(),
             cx: 0.0,
@@ -3950,6 +4004,7 @@ impl App {
         self.sync_script_capture(self.st.page == PageKind::Script && (self.expanded || !self.island.settled()));
         self.sync_capture_setting();
         self.save_clipboard_if_changed();
+        let tint_moving = self.step_tint(mode, dt);
         let mut glass_moving = false;
         let glass = if glass_theme && !hidden_idle {
             let small = !matches!(mode, Mode::Expanded(_));
@@ -3984,6 +4039,7 @@ impl App {
                     } else {
                         palette::ISLAND
                     };
+                    let island_color = if hidden_idle { island_color } else { tinted(island_color, self.tint) };
                     let border = if hidden_idle { None } else { Some(canvas.look().border) };
                     if floating {
                         // Hidden floats nothing: its band takes the mouse.
@@ -4131,6 +4187,7 @@ impl App {
             || repaint
             || renderer_changed
             || glass_moving
+            || tint_moving
             || !self.st.cmds.is_empty()
             || self.outgoing.is_some()
             || self.page_anim.is_some()
@@ -5403,6 +5460,16 @@ impl App {
 
     /// Self-test: the last frame's glass came from the shader, the backdrop
     /// is on the GPU, and the look content was painted in.
+    /// The island's fill for `ground` with the cover's shade as it is now.
+    pub fn selftest_ground(&self, ground: Color) -> Color {
+        tinted(ground, self.tint)
+    }
+
+    /// How much of the cover's shade shows now (0..=1).
+    pub fn selftest_tint(&self) -> f32 {
+        self.tint.1
+    }
+
     pub fn selftest_glass_state(&self) -> (bool, bool, &'static poni_core::look::Look) {
         (self.gfx.glass_drew(), self.gfx.glass_has_copy(), self.gfx.look())
     }

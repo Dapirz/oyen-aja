@@ -333,6 +333,7 @@ pub enum Key {
     NotesFolder,
     MusicProgress,
     MusicTwoRows,
+    CoverTint,
     MusicClock,
     PausedLinger,
     SongTitle,
@@ -612,6 +613,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     item(Key::SongTitle, "Title without lyrics", Some("For songs without synced lyrics"), Ctl::Choice(names(&SONG_TITLE), chosen(&SONG_TITLE, s.song_title_stays))),
                     item(Key::PausedLinger, "After pausing", Some("How long the paused song stays"), Ctl::Choice(names(&PAUSED_LINGER), chosen(&PAUSED_LINGER, s.paused_linger_s))),
                     switch(Key::MusicTwoRows, "Two rows", Some("The time and the bars over the line (Classic, Smoke, Glass)"), s.music_two_rows),
+                    switch(Key::CoverTint, "Cover's colour", Some("The island takes a shade of the song's cover (Classic, Smoke, Pill)"), s.cover_tint),
                     switch(Key::MusicClock, "Clock", Some("The time in the middle of the two rows"), s.music_clock),
                     switch(Key::MusicProgress, "Progress bar", Some("How far the song has played, along the bottom (two rows)"), s.music_progress),
                     item(Key::MusicFps, "Frame rate", Some("While music plays; lower uses less CPU"), Ctl::Choice(names(&MUSIC_FPS), chosen(&MUSIC_FPS, s.music_fps))),
@@ -909,6 +911,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::MediaActivity => s.show_media_activity = !s.show_media_activity,
         Key::MusicProgress => s.music_progress = !s.music_progress,
         Key::MusicTwoRows => s.music_two_rows = !s.music_two_rows,
+        Key::CoverTint => s.cover_tint = !s.cover_tint,
         Key::MusicClock => s.music_clock = !s.music_clock,
         Key::SongTitle => match act {
             Act::Pick(i) if i < SONG_TITLE.len() => s.song_title_stays = SONG_TITLE[i].0,

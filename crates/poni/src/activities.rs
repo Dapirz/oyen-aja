@@ -455,6 +455,18 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
     }
 }
 
+/// The song shows on the closed island in `m`: alone, or above a pop-up,
+/// a notification's card or a prayer countdown's row.
+pub fn song_shows(m: &Mode, st: &AppState) -> bool {
+    let song = |m: &Mode| matches!(m, Mode::Activity(Activity::Media | Activity::MediaTimer));
+    match m {
+        Mode::Activity(Activity::Prayer) => prayer_top(st).is_some_and(|(t, _)| song(&t)),
+        Mode::Notice if notice_card(st) => card_top(st).is_some_and(|(t, _)| song(&t)),
+        Mode::Notice | Mode::Hud(_) => popup_top(m, st).is_some_and(|(t, _)| song(&t)),
+        _ => song(m),
+    }
+}
+
 /// The Hidden idle look's island, which a stepped-aside island takes too: a
 /// strip at the top edge, drawn invisible, that catches the pointer there.
 fn hidden_strip() -> Geom {
