@@ -534,6 +534,8 @@ enum Scene {
     PingMusic,
     /// The pointer resting on it: the last minute's graph under the clock.
     PingGraph,
+    /// The Net speed add-on on too: its speeds before the ping.
+    NetSpeed,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -599,7 +601,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Press the phone button, scan the code, and the file is on your phone. \
 No cable, no account, nothing to install on the phone.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 73] = [
+const SCENES: [Scene; 74] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -701,6 +703,7 @@ const SCENES: [Scene; 73] = [
     Scene::PingIdle,
     Scene::PingMusic,
     Scene::PingGraph,
+    Scene::NetSpeed,
 ];
 
 impl Scene {
@@ -773,6 +776,7 @@ impl Scene {
             Scene::PingIdle => "ping-idle".into(),
             Scene::PingMusic => "ping-music".into(),
             Scene::PingGraph => "ping-graph".into(),
+            Scene::NetSpeed => "net-speed".into(),
         }
     }
 
@@ -2270,7 +2274,10 @@ impl SelfTest {
         };
         st.addons.insert(JAPANESE_READINGS.id, ja);
         // The Ping add-on: on, with an echo back, in its two scenes only.
-        let ping = matches!(scene, Scene::PingIdle | Scene::PingMusic | Scene::PingGraph);
+        let ping = matches!(scene, Scene::PingIdle | Scene::PingMusic | Scene::PingGraph | Scene::NetSpeed);
+        let net = scene == Scene::NetSpeed;
+        st.addons.insert(poni_core::addons::NET_SPEED.id, if net { AddonStatus::Ready } else { AddonStatus::Off });
+        st.net_speed = net.then_some((1_234_000, 40_000));
         st.addons.insert(poni_core::addons::PING.id, if ping { AddonStatus::Ready } else { AddonStatus::Off });
         st.ping = ping.then_some(Some(23));
         // The graph: a minute of echoes, a slow patch and two lost.
@@ -2825,7 +2832,11 @@ impl SelfTest {
             let on = app.selftest_hit_center(wid(crate::activities::PING_ID)).is_some();
             checks.push(check("ping-graph", body.h > 70.0 && on && stats.is_some_and(|(_, max, lost)| max == 174 && lost == 3), format!("{:.0}x{:.0} DIP, stats {stats:?}, the ping {}", body.w, body.h, if on { "takes the pointer" } else { "doesn't take the pointer" })));
         }
-        if matches!(scene, Scene::PingIdle | Scene::PingMusic | Scene::PingGraph) {
+        if scene == Scene::NetSpeed {
+            let label = app.st.net_speed_label().unwrap_or_default();
+            checks.push(check("net-speed", label == "\u{2193}1.2M \u{2191}40K", format!("\"{label}\"")));
+        }
+        if matches!(scene, Scene::PingIdle | Scene::PingMusic | Scene::PingGraph | Scene::NetSpeed) {
             let label = app.st.ping_label().map(|(l, _)| l).unwrap_or_default();
             checks.push(check("ping", label == "23 ms", format!("\"{label}\"")));
         }

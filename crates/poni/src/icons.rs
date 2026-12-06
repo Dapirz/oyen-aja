@@ -24,6 +24,8 @@ pub enum Icon {
     ListChecks,
     /// Signal bars: the Ping add-on.
     Signal,
+    /// Down and up arrows: the Net speed add-on.
+    UpDown,
     Check,
     CheckCircle,
     Circle,
@@ -227,6 +229,7 @@ pub fn parts(icon: Icon) -> &'static [Part] {
         AppWindow => p![s("M5 4.5h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z"), s("M3 9h18"), f("M5.6 6.75a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0z"), f("M8.6 6.75a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0z")],
         Bell => p![s("M6 11a6 6 0 0 1 12 0v4.2l1.6 2.3H4.4L6 15.2z"), s("M10 20.3a2.2 2.2 0 0 0 4 0")],
         Signal => p![s("M4 20v-2"), s("M9 20v-6"), s("M14 20v-10"), s("M19 20V5")],
+        UpDown => p![s("M3 16l4 4l4-4"), s("M7 20V4"), s("M21 8l-4-4l-4 4"), s("M17 4v16")],
         Copy => p![
             s("M9.5 8.5h9A1.5 1.5 0 0 1 20 10v9.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 8 19.5V10a1.5 1.5 0 0 1 1.5-1.5z"),
             s("M16 8.5v-3A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5V15a1.5 1.5 0 0 0 1.5 1.5H8"),

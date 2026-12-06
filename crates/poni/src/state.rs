@@ -540,6 +540,8 @@ pub struct AppState {
     /// The last minute of echoes, oldest first (at most `PING_HISTORY`), for
     /// the graph under the ping. Only in memory, gone when it stops.
     pub ping_history: std::collections::VecDeque<Option<u32>>,
+    /// The Net speed add-on's last second: bytes a second down and up.
+    pub net_speed: Option<(u64, u64)>,
     /// Apps' logos for the notification card, by AppUserModelID (each
     /// fetched once, the first time that app sends a notification).
     pub notify_logos: std::collections::HashMap<String, crate::gfx::Image>,
@@ -648,6 +650,7 @@ impl AppState {
             recent_unseen: 0,
             ping: None,
             ping_history: std::collections::VecDeque::new(),
+            net_speed: None,
             shelf_thumbs: HashMap::new(),
             ui: PageUiState::default(),
             accent: palette::BLUE,
@@ -739,6 +742,19 @@ impl AppState {
             Some(ms) => (format!("{ms} ms"), if ms < 60 { palette::GREEN } else if ms < 150 { palette::YELLOW } else { palette::RED }),
             None => ("\u{2013} ms".to_string(), palette::RED),
         })
+    }
+
+    /// The Net speed add-on is on.
+    pub fn net_speed_on(&self) -> bool {
+        self.addon(poni_core::addons::NET_SPEED.id) == AddonStatus::Ready
+    }
+
+    /// What the closed island shows of the Net speed add-on: "↓1.2M ↑40K"
+    /// (bytes a second); None while it's off or before its first second.
+    pub fn net_speed_label(&self) -> Option<String> {
+        use crate::services::netspeed::short;
+        let (down, up) = self.net_speed.filter(|_| self.net_speed_on())?;
+        Some(format!("\u{2193}{} \u{2191}{}", short(down), short(up)))
     }
 
     /// The echoes the graph under the ping keeps: a minute's.

@@ -24,6 +24,7 @@ pub mod notes;
 pub mod osd;
 pub mod pairdrop;
 pub mod phonedrop;
+pub mod netspeed;
 pub mod ping;
 pub mod power;
 pub mod romanize;

@@ -413,6 +413,8 @@ pub struct App {
     clip_listener: Option<services::clipboard::ClipboardHistory>,
     /// The Ping add-on's thread, while it pings (`sync_ping`).
     pinger: Option<services::ping::Pinger>,
+    /// The Net speed add-on's thread, while it reads (`sync_net_speed`).
+    net_meter: Option<services::netspeed::NetMeter>,
     /// Text we put on the clipboard ourselves, not to record it again.
     own_clip: Option<String>,
     /// The history's change counter when it was last saved.
@@ -664,6 +666,7 @@ impl App {
             making_way: false,
             clip_listener: None,
             pinger: None,
+            net_meter: None,
             own_clip: None,
             clip_saved: 0,
             screen: None,
@@ -752,6 +755,7 @@ impl App {
                 self.clipboard_on();
             }
             self.sync_ping();
+            self.sync_net_speed();
             if self.st.notes_on() {
                 self.notes_restore();
             }
@@ -2055,9 +2059,10 @@ impl App {
                 self.screentime_off();
             }
         }
-        // Ping switched on or off.
+        // Ping or Net speed switched on or off.
         if self.selftest.is_none() {
             self.sync_ping();
+            self.sync_net_speed();
         }
         // Clipboard history switched on: its history back and its listener
         // on; off: nothing watches, and the history goes. Its size and its
@@ -2209,6 +2214,16 @@ impl App {
                     // A frame when the number changed, or each echo while the graph shows.
                     if self.st.ping != Some(rtt) || self.st.ui.ping_graph {
                         self.st.ping = Some(rtt);
+                        self.request_frame();
+                    }
+                }
+            }
+            AppEvent::NetSpeed(down, up) => {
+                if self.net_meter.is_some() {
+                    let before = self.st.net_speed_label();
+                    self.st.net_speed = Some((down, up));
+                    // A frame only when what it says changed.
+                    if self.st.net_speed_label() != before {
                         self.request_frame();
                     }
                 }
@@ -3152,8 +3167,28 @@ impl App {
         }
     }
 
+    /// The Net speed add-on's thread runs while it's on and someone can
+    /// see the island, as the ping's does.
+    fn sync_net_speed(&mut self) {
+        let want = self.st.net_speed_on() && !self.locked && !self.display_off && self.selftest.is_none();
+        if want && self.net_meter.is_none() {
+            match services::netspeed::NetMeter::start(self.sink.clone()) {
+                Ok(m) => {
+                    pinfo!("netspeed: reading the adapters every second");
+                    self.net_meter = Some(m);
+                }
+                Err(e) => pwarn!("netspeed: no thread to read on: {e}"),
+            }
+        } else if !want && self.net_meter.take().is_some() {
+            pinfo!("netspeed: stopped");
+            self.st.net_speed = None;
+            self.request_frame();
+        }
+    }
+
     fn screen_presence(&mut self) {
         self.sync_ping();
+        self.sync_net_speed();
         if self.screen.is_none() {
             return;
         }

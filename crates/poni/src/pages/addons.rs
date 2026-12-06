@@ -84,6 +84,7 @@ fn icon(a: &Addon) -> Icon {
         "notifications" => Icon::Bell,
         "notes" => Icon::Notes,
         "ping" => Icon::Signal,
+        "netspeed" => Icon::UpDown,
         _ => Icon::Addons,
     }
 }

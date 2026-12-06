@@ -223,6 +223,19 @@ pub const PING: Addon = Addon {
     on_by_default: false,
 };
 
+/// Net speed: how fast this PC downloads and uploads, once a second, from
+/// the network adapters' counters, by the closed island's clock. Built in
+/// and off until switched on; off, nothing reads them.
+pub const NET_SPEED: Addon = Addon {
+    id: "netspeed",
+    title: "Net speed",
+    blurb: "Download and upload speed every second, by the clock.",
+    mac_blurb: None,
+    tag: "",
+    files: &[],
+    on_by_default: false,
+};
+
 /// Tasks: the Tasks page, a short to-do list. Built in and on until
 /// switched off; off, it has no tab (the list stays saved).
 pub const TASKS: Addon = Addon {
@@ -263,7 +276,7 @@ pub const NOTIFICATIONS: Addon = Addon {
 
 /// Every add-on, in the order the Add-ons page lists them: the built-in
 /// pages first, then the ones that download.
-pub const ALL: [&Addon; 10] = [&TASKS, &FOCUS, &NOTIFICATIONS, &CLIPBOARD, &SCREEN_TIME, &MEETING_NOTES, &SCRIPT_READER, &PING, &PRAYER_TIMES, &JAPANESE_READINGS];
+pub const ALL: [&Addon; 11] = [&TASKS, &FOCUS, &NOTIFICATIONS, &CLIPBOARD, &SCREEN_TIME, &MEETING_NOTES, &SCRIPT_READER, &PING, &NET_SPEED, &PRAYER_TIMES, &JAPANESE_READINGS];
 
 /// Whether Japanese readings switch themselves on for a song whose kanji went
 /// unread for want of them (`wants`): only while the person reads
@@ -467,7 +480,7 @@ mod tests {
     fn add_ons_are_listed_in_order_each_with_its_own_id() {
         // The Add-ons page's order: the built-in pages, then the downloads.
         let ids: Vec<&str> = ALL.iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["tasks", "focus", "notifications", "clipboard", "screentime", "notes", "script", "ping", "sholat", "ja"]);
+        assert_eq!(ids, ["tasks", "focus", "notifications", "clipboard", "screentime", "notes", "script", "ping", "netspeed", "sholat", "ja"]);
         // The Downloader left the app: a file that switched it on reads as off.
         assert_eq!(Addon::find("downloader"), None);
         for (i, a) in ALL.iter().enumerate() {

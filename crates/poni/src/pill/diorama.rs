@@ -221,15 +221,15 @@ pub fn picture(st: &AppState) -> Option<Geom> {
     shows(st).then(|| Geom::new(studio_diorama::width(clock(st), badge(st)), studio_diorama::H, studio_diorama::H / 2.0))
 }
 
-/// Room after the picture for the Ping add-on's time, written on the
-/// island's own colour so the picture isn't painted again each second.
-const PING_ROOM: f32 = 54.0;
+/// Room after the picture for the network add-ons (the speed, the ping's
+/// time), written on the island's own colour so the picture isn't painted
+/// again each second: their slot and this much more.
+const PING_ROOM_PAD: f32 = 10.0;
 
 pub fn ping_room(st: &AppState) -> f32 {
-    if timed(st) && st.ping_label().is_some() {
-        PING_ROOM
-    } else {
-        0.0
+    match crate::activities::net_slot_w(st) {
+        w if timed(st) && w > 0.0 => w + PING_ROOM_PAD,
+        _ => 0.0,
     }
 }
 
@@ -465,11 +465,8 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, body: Rect) -> bool {
     let Some(rest) = picture(st) else { return false };
     let room = ping_room(st);
     if room > 0.0 {
-        if let Some((label, col)) = st.ping_label() {
-            let r = Rect::new(body.right() - room, body.y, room - 12.0, body.h.min(rest.h));
-            ui.c.text(&label, r, &crate::activities::ping_style(col).right());
-            crate::activities::ping_spot(ui, r);
-        }
+        let r = Rect::new(body.right() - room, body.y, room - 12.0, body.h.min(rest.h));
+        crate::activities::draw_net(ui, st, r, true);
     }
     let body = Rect::new(body.x, body.y, body.w - room, body.h);
     let m = moment(st);

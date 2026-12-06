@@ -368,7 +368,10 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
                     Some(ClockBadge::Low(_)) => 34.0,
                     None => 0.0,
                 };
-                let ping = if st.ping_label().is_some() { PING_ROOM } else { 0.0 };
+                let ping = match net_slot_w(st) {
+                    0.0 => 0.0,
+                    w => w + PING_ROOM - PING_W,
+                };
                 Geom::new(base + badge + ping, 30.0, 14.0)
             }
             IdleStyle::Minimal => Geom::new(150.0, 26.0, 12.0),
@@ -612,6 +615,55 @@ fn draw_ping_graph(ui: &mut Ui, st: &AppState, row: Rect) {
     }
 }
 
+/// What the closed island shows of the network add-ons, in order: the Net
+/// speed add-on's "↓1.2M ↑40K", then the ping's time.
+pub(crate) fn net_parts(st: &AppState) -> Vec<(String, Color)> {
+    let mut v = Vec::new();
+    if let Some(s) = st.net_speed_label() {
+        v.push((s, Color::white(0.72)));
+    }
+    if let Some(p) = st.ping_label() {
+        v.push(p);
+    }
+    v
+}
+
+/// Between the speed and the ping.
+const NET_GAP: f32 = 8.0;
+/// The slots they keep (as wide as "↓999K ↑999K" and "999 ms"), so the
+/// island doesn't change width with the numbers.
+const SPEED_W: f32 = 76.0;
+
+/// How wide the network group's slot is (0 when neither add-on shows).
+pub(crate) fn net_slot_w(st: &AppState) -> f32 {
+    let speed = st.net_speed_label().is_some();
+    let ping = st.ping_label().is_some();
+    (if speed { SPEED_W } else { 0.0 }) + (if speed && ping { NET_GAP } else { 0.0 }) + (if ping { PING_W } else { 0.0 })
+}
+
+/// How wide the network group is as written.
+pub(crate) fn net_w(ui: &mut Ui, st: &AppState) -> f32 {
+    let parts = net_parts(st);
+    let w: f32 = parts.iter().map(|(s, c)| ui.c.measure(s, &ping_style(*c), 300.0).0).sum();
+    w + NET_GAP * parts.len().saturating_sub(1) as f32
+}
+
+/// Write the network group in `r`: from its left edge, or ending at its
+/// right one (`right`). The ping takes the pointer (`ping_spot`).
+pub(crate) fn draw_net(ui: &mut Ui, st: &AppState, r: Rect, right: bool) {
+    let mut x = if right { r.right() - net_w(ui, st) } else { r.x };
+    for (s, c) in net_parts(st) {
+        let style = ping_style(c);
+        let w = ui.c.measure(&s, &style, 300.0).0;
+        let at = Rect::new(x, r.y, w + 2.0, r.h);
+        ui.c.text(&s, at, &style);
+        if s.ends_with(" ms") {
+            ping_spot(ui, at);
+        }
+        x += w + NET_GAP;
+    }
+}
+
 /// The ping's time: small, in the colour of how long it took.
 pub(crate) fn ping_style(col: Color) -> TextStyle {
     TextStyle::footnote().weight(Weight::Semibold).tabular().color(col)
@@ -622,14 +674,13 @@ fn draw_idle(ui: &mut Ui, st: &mut AppState, body: Rect) {
     match st.settings.idle_style {
         IdleStyle::Clock | IdleStyle::Status => {
             // The Ping add-on's time at the right end; the clock in the rest.
-            let body = match st.ping_label() {
-                Some((label, col)) => {
-                    let r = Rect::new(body.right() - PING_INSET - PING_W, body.y, PING_W, body.h);
-                    ui.c.text(&label, r, &ping_style(col).right());
-                    ping_spot(ui, r);
+            let body = match net_slot_w(st) {
+                0.0 => body,
+                w => {
+                    let r = Rect::new(body.right() - PING_INSET - w, body.y, w, body.h);
+                    draw_net(ui, st, r, true);
                     Rect::new(body.x, body.y, (r.x - body.x).max(0.0), body.h)
                 }
-                None => body,
             };
             let time = fmt_clock(&st.local, st.settings.use_24h);
             let ts = TextStyle::body().weight(Weight::Semibold).tabular();

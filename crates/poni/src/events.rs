@@ -108,6 +108,8 @@ pub enum AppEvent {
     Lyrics { track_key: String, result: LyricsResult },
     /// The Ping add-on's last echo: its round trip in ms, or None (lost).
     Ping(Option<u32>),
+    /// The Net speed add-on's last second: bytes a second down and up.
+    NetSpeed(u64, u64),
     /// The outcome of checking or using the user's Apple Music token.
     AppleMusic(AppleMusicStatus),
     /// Master volume changed (0..=1).

@@ -33,9 +33,8 @@ const PCT_SLOT: f32 = 35.0;
 const PCT_GAP: f32 = 6.0;
 const MID_GAP: f32 = 16.0;
 const PCT_INK: Color = Color::white(0.55);
-/// The Ping add-on's time ("23 ms") after the clock: its slot (as wide as
-/// "999 ms") and the gap before it.
-const PING_SLOT: f32 = 44.0;
+/// The network add-ons' group (`activities::net_slot_w`) after the clock:
+/// the gap before it.
 const PING_GAP: f32 = 10.0;
 /// Minimal: a small blank capsule, nothing in it but something to hover.
 const MINIMAL_W: f32 = 96.0;
@@ -104,7 +103,10 @@ fn battery_state(st: &AppState) -> Option<(u8, bool)> {
 
 fn clock_width(st: &AppState) -> f32 {
     let h24 = st.settings.use_24h;
-    let ping = if st.ping_label().is_some() { PING_GAP + PING_SLOT } else { 0.0 };
+    let ping = match crate::activities::net_slot_w(st) {
+        0.0 => 0.0,
+        w => PING_GAP + w,
+    };
     if battery_state(st).is_none() {
         return if h24 { CLOCK_W } else { CLOCK_12H_W } + ping;
     }
@@ -117,29 +119,25 @@ fn clock_width(st: &AppState) -> f32 {
 fn draw_clock(ui: &mut Ui, st: &AppState, body: Rect) {
     let time = fmt_clock(&st.local, st.settings.use_24h);
     let ts = TextStyle::headline().tabular().color(Color::white(1.0));
-    let ping = st.ping_label();
-    let ping_w = |ui: &mut Ui, (label, col): &(String, Color)| ui.c.measure(label, &crate::activities::ping_style(*col), 200.0).0;
+    let net = crate::activities::net_slot_w(st) > 0.0;
     let Some((percent, charging)) = battery_state(st) else {
-        match &ping {
-            // The time and the ping together in the middle.
-            Some(p) => {
-                let (tw, _) = ui.c.measure(&time, &ts, 400.0);
-                let pw = ping_w(ui, p);
-                let x = body.center().x - (tw + PING_GAP + pw) / 2.0;
-                ui.c.text(&time, Rect::new(x, body.y, tw + 2.0, body.h), &ts);
-                ui.c.text(&p.0, Rect::new(x + tw + PING_GAP, body.y, pw + 2.0, body.h), &crate::activities::ping_style(p.1));
-                crate::activities::ping_spot(ui, Rect::new(x + tw + PING_GAP, body.y, pw + 2.0, body.h));
-            }
-            None => ui.c.text(&time, body, &ts.center()),
+        if net {
+            // The time and the network group together in the middle.
+            let (tw, _) = ui.c.measure(&time, &ts, 400.0);
+            let pw = crate::activities::net_w(ui, st);
+            let x = body.center().x - (tw + PING_GAP + pw) / 2.0;
+            ui.c.text(&time, Rect::new(x, body.y, tw + 2.0, body.h), &ts);
+            crate::activities::draw_net(ui, st, Rect::new(x + tw + PING_GAP, body.y, pw + 2.0, body.h), false);
+        } else {
+            ui.c.text(&time, body, &ts.center());
         }
         return;
     };
     let (tw, _) = ui.c.measure(&time, &ts, 400.0);
     ui.c.text(&time, Rect::new(body.x + SIDE, body.y, tw + 2.0, body.h), &ts);
-    if let Some(p) = &ping {
+    if net {
         let x = body.x + SIDE + if st.settings.use_24h { TIME_SLOT } else { TIME_12H_SLOT } + PING_GAP;
-        ui.c.text(&p.0, Rect::new(x, body.y, PING_SLOT, body.h), &crate::activities::ping_style(p.1));
-        crate::activities::ping_spot(ui, Rect::new(x, body.y, PING_SLOT, body.h));
+        crate::activities::draw_net(ui, st, Rect::new(x, body.y, crate::activities::net_slot_w(st), body.h), false);
     }
 
     let cy = body.center().y;
