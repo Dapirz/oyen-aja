@@ -102,8 +102,9 @@ pub enum Command {
     Notify(NotifyCmd),
     /// The Notes page's buttons (Meeting notes).
     Notes(NotesCmd),
-    /// Open the app with this AppUserModelID (a recent notification's).
-    OpenApp(String),
+    /// Open where a recent notification goes: its app (AppUserModelID) or
+    /// the address its toast opens (its id; `shell::open_notification`).
+    OpenApp(String, u32),
     /// Settings > Meeting notes: the microphone menu.
     PickMic,
     /// Settings > Tabs: the Opens on menu.

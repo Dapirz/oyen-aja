@@ -1161,7 +1161,7 @@ pub fn notice_card(st: &AppState) -> bool {
 /// that app).
 fn card_app(n: &Notice) -> Option<&str> {
     match &n.action {
-        Some(crate::state::NoticeAction::OpenApp(id)) => Some(id.as_str()),
+        Some(crate::state::NoticeAction::OpenApp(id, _)) => Some(id.as_str()),
         _ => None,
     }
 }

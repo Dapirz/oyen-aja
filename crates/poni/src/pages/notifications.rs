@@ -31,7 +31,7 @@ pub fn message_notice(seen: &Seen, choices: &NotificationSettings, accent: Color
         title_dim: said.title_dim,
         subtitle: said.subtitle,
         until: now + notifications::NOTICE_S,
-        action: Some(NoticeAction::OpenApp(seen.app_id.clone())),
+        action: Some(NoticeAction::OpenApp(seen.app_id.clone(), seen.id)),
         inline: Some(if said.reveal.is_some() { InlineAction::ShowAmount } else { InlineAction::Open }),
         reveal: said.reveal,
         also: None,
@@ -116,11 +116,11 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         let line = if n.text.is_empty() { n.app.as_str() } else { n.text.as_str() };
         ui.c.text(line, Rect::new(tx, row.y + 23.0, row.right() - tx, 16.0), &TextStyle::footnote().color(palette::TEXT_DIM));
         if resp.clicked {
-            open = Some(n.app_id.clone());
+            open = Some((n.app_id.clone(), n.id));
         }
     }
-    if let Some(id) = open {
-        st.cmd(Command::OpenApp(id));
+    if let Some((app, id)) = open {
+        st.cmd(Command::OpenApp(app, id));
     }
 }
 

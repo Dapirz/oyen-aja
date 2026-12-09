@@ -18,7 +18,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::core::{w, HSTRING};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// Shell calls allowed to be in progress at once. Calls stuck on an
@@ -79,16 +79,33 @@ pub fn open_notification_settings() {
     });
 }
 
-/// Open the app with this AppUserModelID the way Start does, through the
-/// Apps folder (asynchronously): a notification's Open. Only an id made of
+/// A notification's Open (asynchronously), where Windows would take you on
+/// a click: the address its toast opens (Windows Security's
+/// "windowsdefender://..."; `wpndb::launch_uri`), else the app with this
+/// AppUserModelID the way Start opens it, through the Apps folder. An id
+/// that isn't an app there (Windows' own senders, "Windows.SystemToast.*")
+/// opens nothing: explorer would show an empty folder. Only an id made of
 /// the characters ids use reaches the shell ([`app_id_ok`]).
-pub fn open_app(app_id: &str) {
+pub fn open_notification(app_id: &str, id: u32) {
     if !app_id_ok(app_id) {
         crate::pwarn!("open app refused (not an app id): {}", for_log(app_id));
         return;
     }
-    let args = format!("shell:AppsFolder\\{app_id}");
+    let app_id = app_id.to_string();
     run("open", move || {
+        if let Some(uri) = crate::services::wpndb::launch_uri(id) {
+            let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(uri.as_str()), None, None, SW_SHOWNORMAL) };
+            if (r.0 as isize) > 32 {
+                return;
+            }
+            crate::pwarn!("open notification's address failed ({}): {}", r.0 as isize, for_log(&uri));
+        }
+        let args = format!("shell:AppsFolder\\{app_id}");
+        let item: windows::core::Result<IShellItem> = unsafe { SHCreateItemFromParsingName(&HSTRING::from(args.as_str()), None) };
+        if item.is_err() {
+            crate::pinfo!("open app: {} isn't an app to open", for_log(&app_id));
+            return;
+        }
         let r = unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), &HSTRING::from(args.as_str()), None, SW_SHOWNORMAL) };
         if (r.0 as isize) <= 32 {
             crate::pwarn!("open app failed ({}): {}", r.0 as isize, for_log(&args));

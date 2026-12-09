@@ -164,8 +164,10 @@ pub enum NoticeAction {
     /// Open Focus and start the (idle) timer.
     StartFocus,
     /// Open the app another app's notification came from (its
-    /// AppUserModelID; Notifications). The island stays closed.
-    OpenApp(String),
+    /// AppUserModelID, and the notification's id in Windows' database for
+    /// where its toast opens, 0 when unknown; Notifications). The island
+    /// stays closed.
+    OpenApp(String, u32),
 }
 
 /// A one-click action shown as a small pill inside a notice (doesn't expand).
@@ -493,6 +495,8 @@ pub struct PrayerState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recent {
     pub app_id: String,
+    /// The notification's id (where its Open goes: `shell::open_notification`).
+    pub id: u32,
     pub app: String,
     /// What its card said: who it's from, and the message (as the
     /// Notifications settings let it show).

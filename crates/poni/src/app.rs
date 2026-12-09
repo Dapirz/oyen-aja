@@ -1148,8 +1148,8 @@ impl App {
                         self.st.pomodoro.start(self.st.now);
                     }
                 }
-                Some(NoticeAction::OpenApp(id)) => {
-                    shell::open_app(&id);
+                Some(NoticeAction::OpenApp(app, id)) => {
+                    shell::open_notification(&app, id);
                     opened = true;
                 }
                 None => {}
@@ -4359,8 +4359,8 @@ impl App {
         self.refresh_time();
         if a == InlineAction::Open {
             // Another app's notification: that app opens and the notice goes.
-            if let Some(Notice { action: Some(NoticeAction::OpenApp(id)), .. }) = self.st.notice.take() {
-                shell::open_app(&id);
+            if let Some(Notice { action: Some(NoticeAction::OpenApp(app, id)), .. }) = self.st.notice.take() {
+                shell::open_notification(&app, id);
             }
             return;
         }
@@ -4760,8 +4760,8 @@ impl App {
                 Command::PickStartPage => self.pick_start_page(),
                 Command::BackupExport => self.backup_export(),
                 Command::BackupImport => self.backup_import(),
-                Command::OpenApp(id) => {
-                    shell::open_app(&id);
+                Command::OpenApp(app, id) => {
+                    shell::open_notification(&app, id);
                     self.collapse();
                 }
                 Command::Menu(c) => self.on_menu(c),
@@ -4998,7 +4998,7 @@ impl App {
                 if let Some(n) = pages::notifications::message_notice(&seen, &self.st.settings.notifications, self.st.accent, self.st.now) {
                     // Kept for the recent list, and counted until it's looked at.
                     let title = n.title.clone();
-                    self.st.recent.push_front(crate::state::Recent { app_id: seen.app_id.clone(), app: seen.app.clone(), title, text: n.subtitle.clone(), at: self.st.unix });
+                    self.st.recent.push_front(crate::state::Recent { app_id: seen.app_id.clone(), id: seen.id, app: seen.app.clone(), title, text: n.subtitle.clone(), at: self.st.unix });
                     self.st.recent.truncate(pages::notifications::KEEP);
                     if !(self.expanded && self.st.page == PageKind::Notifications) {
                         self.st.recent_unseen = self.st.recent_unseen.saturating_add(1);

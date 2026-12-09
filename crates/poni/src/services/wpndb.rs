@@ -144,6 +144,50 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Where notification `id` takes you when clicked, as Windows would: the
+/// address in its toast's `launch` when the toast opens one
+/// (`activationType="protocol"`, as Windows Security's
+/// "windowsdefender://..." do), if it's one that's safe to hand the shell.
+pub fn launch_uri(id: u32) -> Option<String> {
+    if id == 0 {
+        return None;
+    }
+    protocol_launch(&payload(id)?)
+}
+
+/// A toast's own address to open (see [`launch_uri`]).
+pub fn protocol_launch(xml: &str) -> Option<String> {
+    let i = xml.find("<toast")?;
+    let tag = &xml[i..i + xml[i..].find('>')?];
+    if attr(tag, "activationType")?.trim() != "protocol" {
+        return None;
+    }
+    attr(tag, "launch").map(|l| l.trim().to_string()).filter(|l| uri_ok(l))
+}
+
+/// Schemes never opened from a notification, whatever it says: files and
+/// folders, scripts, and the ones that have run code or searched shares
+/// when opened (Windows' own help and search, Office's command links).
+const DENIED: &[&str] = &[
+    "file", "shell", "javascript", "vbscript", "ms-msdt", "search", "search-ms", "ms-search", "ldap", "res", "about", "mk", "its", "ms-its", "ms-officecmd",
+    "ms-appinstaller", "ms-excel", "ms-word", "ms-powerpoint",
+];
+
+/// An address with a scheme ("windowsdefender:", "https:", "ms-settings:"),
+/// no spaces, quotes or control characters, not too long, and not one of
+/// the [`DENIED`] schemes.
+pub(crate) fn uri_ok(uri: &str) -> bool {
+    let Some((scheme, rest)) = uri.split_once(':') else { return false };
+    let scheme_ok = scheme.len() >= 2
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    scheme_ok
+        && !rest.is_empty()
+        && uri.len() <= 2048
+        && !uri.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '|' | '^' | '`'))
+        && !DENIED.contains(&scheme.to_ascii_lowercase().as_str())
+}
+
 /// Notification `id`'s sender picture, decoded, if it has one on this PC.
 pub fn sender_picture(id: u32, px: u32) -> Option<crate::gfx::Image> {
     let path = sender_picture_path(&payload(id)?)?;
@@ -158,6 +202,22 @@ pub fn sender_picture(id: u32, px: u32) -> Option<crate::gfx::Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_toast_that_opens_an_address_opens_it() {
+        // Windows Security's toast, as its database keeps it.
+        let xml = r#"<toast duration="short" launch="windowsdefender://fullhistory" activationType="protocol"><visual/></toast>"#;
+        assert_eq!(protocol_launch(xml).as_deref(), Some("windowsdefender://fullhistory"));
+        let amp = r#"<toast launch="ms-settings:windowsupdate?a=1&amp;b=2" activationType="protocol"/>"#;
+        assert_eq!(protocol_launch(amp).as_deref(), Some("ms-settings:windowsupdate?a=1&b=2"));
+        // An app's own arguments: the app opens instead.
+        assert_eq!(protocol_launch(r#"<toast launch="action=reply&amp;id=4"><visual/></toast>"#), None);
+        assert_eq!(protocol_launch(r#"<toast><visual/></toast>"#), None);
+        for bad in ["file:///C:/x.exe", "search-ms:query=x", "ms-msdt:/id", "javascript:alert(1)", "https://a b", "C:\\x.exe", "x:", "a"] {
+            let xml = format!(r#"<toast launch="{bad}" activationType="protocol"/>"#);
+            assert_eq!(protocol_launch(&xml), None, "{bad}");
+        }
+    }
 
     #[test]
     fn the_sender_picture_is_the_app_logo_override() {
