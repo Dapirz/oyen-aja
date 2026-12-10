@@ -107,6 +107,8 @@ pub enum Command {
     OpenApp(String, u32),
     /// Settings > Meeting notes: the microphone menu.
     PickMic,
+    /// Settings > Island > Lock in these apps: the menu of apps.
+    PickLockApps,
     /// Settings > Tabs: the Opens on menu.
     PickStartPage,
     /// Settings > About > Backup: write one, or put the newest one back.

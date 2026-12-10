@@ -350,6 +350,8 @@ pub enum Key {
     HudMic,
     HudCamera,
     LockShortcut,
+    AutoLockFullscreen,
+    AutoLockApps,
     PrivacyDot,
     OpenOn,
     HudOverFullscreen,
@@ -562,6 +564,8 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             shows.push(item(Key::Position, "Position", Some("Across the top edge; 50 % is the middle"), Ctl::Stepper(position_text(s.island_x))));
             shows.push(switch(Key::LockPosition, "Lock position", Some("Dragging the island doesn't move it"), s.lock_position));
             shows.push(switch(Key::LockShortcut, "Lock with Ctrl+Alt+I", Some("Locked, it doesn't open and clicks go through it; again to unlock"), s.lock_shortcut));
+            shows.push(switch(Key::AutoLockFullscreen, "Lock in full-screen apps", Some("Locks by itself while a game or a video fills the screen"), s.auto_lock_fullscreen));
+            shows.push(item(Key::AutoLockApps, "Lock in these apps", Some("While one is in front, even in a window; open the game first to pick it"), Ctl::Menu(lock_apps_label(s))));
             shows.push(item(Key::Fullscreen, "In full-screen apps", Some("Games and videos that fill the screen"), Ctl::Choice(names(&FULLSCREEN), chosen(&FULLSCREEN, s.hide_in_fullscreen))));
             // Smoke's transparency, by its size (Appearance has no room left).
             let smoke = (s.theme == Theme::Smoke)
@@ -889,6 +893,11 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::Position => return,
         Key::LockPosition => s.lock_position = !s.lock_position,
         Key::LockShortcut => s.lock_shortcut = !s.lock_shortcut,
+        Key::AutoLockFullscreen => s.auto_lock_fullscreen = !s.auto_lock_fullscreen,
+        Key::AutoLockApps => {
+            st.cmd(Command::PickLockApps);
+            return;
+        }
         Key::SmokeOpacity => match act {
             Act::Pick(i) if i < SMOKE_OPACITY.len() => s.smoke_opacity_pct = SMOKE_OPACITY[i].0,
             _ => return,
@@ -1561,6 +1570,15 @@ pub fn search(st: &AppState, query: &str) -> Vec<Block> {
 }
 
 /// The microphone Meeting notes records, by its name.
+/// The Lock in these apps row's value: none, the one app, or how many.
+fn lock_apps_label(s: &poni_core::settings::Settings) -> String {
+    match s.auto_lock_apps.as_slice() {
+        [] => "None".into(),
+        [one] => one.name.clone(),
+        all => format!("{} apps", all.len()),
+    }
+}
+
 fn mic_name(st: &AppState) -> String {
     let id = &st.settings.notes_mic;
     if id.is_empty() {
@@ -2364,6 +2382,7 @@ mod tests {
                     Key::NotesKey => assert!(st.cmds.iter().any(|c| matches!(c, Command::Notes(_)))),
                     Key::NotifyAccess => assert!(st.cmds.iter().any(|c| matches!(c, Command::Notify(_)))),
                     Key::NotesMic => assert!(st.cmds.contains(&Command::PickMic)),
+                    Key::AutoLockApps => assert!(st.cmds.contains(&Command::PickLockApps)),
                     Key::StartPage => assert!(st.cmds.contains(&Command::PickStartPage)),
                     Key::BackupExport => assert!(st.cmds.contains(&Command::BackupExport)),
                     Key::BackupImport => assert!(st.cmds.is_empty(), "the first press only asks"),

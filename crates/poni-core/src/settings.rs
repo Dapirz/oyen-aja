@@ -62,6 +62,16 @@ fn version_zero() -> u32 {
     0
 }
 
+/// An app that locks the island while it's in front (Settings > Island >
+/// Lock in these apps): its program's file name, lowercase ("game.exe"),
+/// and the name it gives itself, for the menu.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LockApp {
+    pub key: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -98,6 +108,12 @@ pub struct Settings {
     /// Ctrl+Alt+I locks the island and unlocks it: locked, it doesn't open
     /// and every click goes through it (a game's clicks near the top edge).
     pub lock_shortcut: bool,
+    /// The island locks by itself while a full-screen app (a game, a
+    /// video) is in front, and unlocks when it leaves.
+    pub auto_lock_fullscreen: bool,
+    /// The island locks by itself while one of these apps is in front,
+    /// full-screen or not (a game in a borderless window).
+    pub auto_lock_apps: Vec<LockApp>,
     /// The closed island's size, everything on it with it, in percent of
     /// its own (80..=150). The open island keeps `expanded_width`.
     pub island_scale_pct: u32,
@@ -316,6 +332,8 @@ impl Default for Settings {
             island_x: None,
             lock_position: false,
             lock_shortcut: true,
+            auto_lock_fullscreen: false,
+            auto_lock_apps: Vec::new(),
             island_scale_pct: 100,
             smoke_opacity_pct: 55,
             make_way: false,

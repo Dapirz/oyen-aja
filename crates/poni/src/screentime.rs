@@ -23,7 +23,10 @@ use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersio
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE,
+    GW_OWNER, WS_EX_TOOLWINDOW,
+};
 
 /// Nobody touched the PC for this long (seconds): the time since stops
 /// counting, back to the last touch.
@@ -115,6 +118,60 @@ impl Tracker {
         let name = self.names.entry(path.clone()).or_insert_with(|| description(&path).unwrap_or_else(|| stem(&path))).clone();
         Some(Front { key, name, path })
     }
+}
+
+/// The app of window `hwnd`: its program's file name (lowercase), the name
+/// it gives itself and its path; a Store app's own process behind its
+/// frame. None for Hihu itself (`own_pid`) or a window without a process.
+/// For the island's lock in picked apps; Screen time keeps its own names.
+pub fn app_of(hwnd: HWND, own_pid: u32) -> Option<Front> {
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut pid = pid_of(hwnd)?;
+    if pid == own_pid {
+        return None;
+    }
+    let mut path = exe_path(pid)?;
+    if file_name(&path).eq_ignore_ascii_case("ApplicationFrameHost.exe") {
+        pid = store_app_pid(hwnd, pid)?;
+        path = exe_path(pid)?;
+    }
+    let key = file_name(&path).to_lowercase();
+    let name = program_name(&path).unwrap_or_else(|| stem(&path));
+    Some(Front { key, name, path })
+}
+
+/// Programs Windows itself runs: never offered as apps that lock the island.
+const SHELL: &[&str] = &["explorer.exe", "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "textinputhost.exe", "systemsettings.exe", "applicationframehost.exe"];
+
+/// The apps with a window open now (visible, not a tool window, not owned
+/// by another), each once, by name; Hihu and Windows' shell left out. Read
+/// when Settings' menu of apps that lock the island opens, never at rest.
+pub fn running_apps(own_pid: u32) -> Vec<Front> {
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let list = unsafe { &mut *(lp.0 as *mut Vec<HWND>) };
+        let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        let owned = unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok_and(|o| !o.is_invalid());
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() && ex & WS_EX_TOOLWINDOW.0 == 0 && !owned && unsafe { GetWindowTextLengthW(hwnd) } > 0 {
+            list.push(hwnd);
+        }
+        BOOL(1)
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut windows as *mut Vec<HWND> as isize));
+    }
+    let mut apps: Vec<Front> = Vec::new();
+    for w in windows {
+        if let Some(f) = app_of(w, own_pid) {
+            if !SHELL.contains(&f.key.as_str()) && !apps.iter().any(|a| a.key == f.key) {
+                apps.push(f);
+            }
+        }
+    }
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps
 }
 
 /// Seconds since anyone touched the keyboard, mouse or pen.

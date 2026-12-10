@@ -327,7 +327,7 @@ fn run_deferred(d: Deferred) {
             let Some((helper, items)) = with_app(|app| {
                 // Right-clicked on the open island (the tray's menu leaves it as it is).
                 app.menu_open = app.expanded && app.hovering;
-                (app.helper, tray::menu_items(&app.st.settings, app.st.pinned, app.island_locked))
+                (app.helper, tray::menu_items(&app.st.settings, app.st.pinned, app.locked()))
             }) else {
                 return;
             };
@@ -517,6 +517,13 @@ pub struct App {
     /// Locked (Ctrl+Alt+I or the tray): the island doesn't open and takes
     /// no clicks, until unlocked. Not kept: Hihu starts unlocked.
     island_locked: bool,
+    /// One of the apps that lock the island (Settings > Island > Lock in
+    /// these apps) is in front.
+    front_locks: bool,
+    /// Ctrl+Alt+I unlocked the island while it locks by itself (a
+    /// full-screen app, a picked app); it locks again once that app leaves
+    /// the front and comes back.
+    auto_unlocked: bool,
     /// Ctrl+Alt+I is registered.
     lock_hotkey: bool,
     /// Who uses the microphone, watched while the privacy dot is on.
@@ -784,6 +791,8 @@ impl App {
             camera: None,
             mic_watch: None,
             island_locked: false,
+            front_locks: false,
+            auto_unlocked: false,
             lock_hotkey: false,
             language_looks: 0,
             osd_looks: 0,
@@ -804,6 +813,7 @@ impl App {
             services::power::register_brightness(self.helper);
             self.sync_keys();
             self.sync_lock_hotkey();
+            self.sync_front_reports();
             // Reminders from now on (one missed while Hihu was closed is past).
             self.agenda_done = self.local_minute();
             self.agenda_schedule();
@@ -2193,6 +2203,15 @@ impl App {
         if before.lock_shortcut != self.st.settings.lock_shortcut && self.selftest.is_none() {
             self.sync_lock_hotkey();
         }
+        // The island's own lock: a full-screen app in front, or a picked app.
+        if (before.auto_lock_fullscreen, &before.auto_lock_apps) != (self.st.settings.auto_lock_fullscreen, &self.st.settings.auto_lock_apps) {
+            let was = self.locked();
+            if self.st.settings.auto_lock_apps.is_empty() {
+                self.front_locks = false;
+            }
+            self.sync_front_reports();
+            self.lock_changed(was);
+        }
         // Which apps show (Every app, a switch), or Hide Windows' pop-ups.
         if before.notifications.every_app != self.st.settings.notifications.every_app
             || before.notifications.hide_banners != self.st.settings.notifications.hide_banners
@@ -2257,7 +2276,10 @@ impl App {
             w.view.dirty = true;
         }
         match ev {
-            AppEvent::FrontWindow(h) => self.screen_front(HWND(h as *mut _)),
+            AppEvent::FrontWindow(h) => {
+                self.front_lock(HWND(h as *mut _));
+                self.screen_front(HWND(h as *mut _));
+            }
             AppEvent::Camera { on, app } => {
                 if self.st.settings.hud_camera {
                     self.st.show_hud(HudKind::Camera { on, app }, 2.0);
@@ -2462,8 +2484,10 @@ impl App {
                 }
             }
             AppEvent::Fullscreen(on) => {
+                let was = self.locked();
                 self.fullscreen_on = on;
                 self.apply_fullscreen(clock::mono());
+                self.lock_changed(was);
             }
             AppEvent::Foreground => self.start_raises(),
             AppEvent::TopWindows(places) => {
@@ -2648,7 +2672,7 @@ impl App {
     /// (Re)start the hover dwell from `p`.
     fn arm_hover(&mut self, p: Point) {
         // Set to open on a click (or locked): resting on it does nothing.
-        if self.st.settings.open_on_click || self.island_locked {
+        if self.st.settings.open_on_click || self.locked() {
             return;
         }
         self.hover_arm = Some(p);
@@ -2822,8 +2846,16 @@ impl App {
     /// pointer, and its hit mask is empty, so every click goes to what's
     /// under it; a pop-up says which, over a full-screen app too.
     fn toggle_lock(&mut self) {
-        self.island_locked = !self.island_locked;
-        let locked = self.island_locked;
+        let was = self.locked();
+        if self.auto_lock_on() {
+            // Locked by itself: unlocked until that app leaves; unlocked so,
+            // locked again.
+            self.island_locked = false;
+            self.auto_unlocked = was;
+        } else {
+            self.island_locked = !was;
+        }
+        let locked = self.locked();
         if locked {
             self.st.pinned = false;
             self.cancel_hover();
@@ -2833,6 +2865,101 @@ impl App {
         self.st.show_hud(HudKind::Lock { key: "Island lock", on: locked }, 1.4);
         self.sync_fullscreen_hud();
         self.request_frame();
+    }
+
+    /// The island locks by itself now: a full-screen app is in front (Lock
+    /// in full-screen apps), or one of the picked apps (Lock in these apps).
+    fn auto_lock_on(&self) -> bool {
+        (self.st.settings.auto_lock_fullscreen && self.fullscreen_on) || self.front_locks
+    }
+
+    /// The island is locked: by Ctrl+Alt+I or the tray, or by itself
+    /// ([`Self::auto_lock_on`]) unless Ctrl+Alt+I unlocked it there.
+    fn locked(&self) -> bool {
+        self.island_locked || (self.auto_lock_on() && !self.auto_unlocked)
+    }
+
+    /// After what locks the island by itself changed (`was`: locked before):
+    /// Ctrl+Alt+I's unlock ends with the app it was for, and a newly locked
+    /// island closes and lets clicks through, quietly (no pop-up over a game).
+    fn lock_changed(&mut self, was: bool) {
+        if !self.auto_lock_on() {
+            self.auto_unlocked = false;
+        }
+        let now = self.locked();
+        if now == was {
+            return;
+        }
+        if now {
+            self.st.pinned = false;
+            self.cancel_hover();
+            self.collapse();
+        }
+        pinfo!("island: {} by itself", if now { "locked" } else { "unlocked" });
+        self.request_frame();
+    }
+
+    /// Another window came to the front: whether it's one of the apps that
+    /// lock the island. Hihu's own windows (the island, Settings) change
+    /// nothing.
+    fn front_lock(&mut self, hwnd: HWND) {
+        if self.st.settings.auto_lock_apps.is_empty() {
+            return;
+        }
+        let own = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
+        let Some(front) = crate::screentime::app_of(hwnd, own) else { return };
+        let hit = self.st.settings.auto_lock_apps.iter().any(|a| a.key == front.key);
+        if hit != self.front_locks {
+            let was = self.locked();
+            self.front_locks = hit;
+            // A picked app left: Ctrl+Alt+I's unlock was for it.
+            self.auto_unlocked &= hit;
+            self.lock_changed(was);
+        }
+    }
+
+    /// The foreground hook says which window came to the front while
+    /// Screen time counts or an app is picked to lock the island.
+    fn sync_front_reports(&self) {
+        services::fullscreen::report_foreground(self.screen.is_some() || !self.st.settings.auto_lock_apps.is_empty());
+    }
+
+    /// Settings > Island > Lock in these apps: the apps with a window open
+    /// now and the ones picked before (checked); choosing one adds it or
+    /// takes it off.
+    fn pick_lock_apps(&mut self) {
+        let Some(owner) = self.settings_win.as_ref().map(|w| w.hwnd) else { return };
+        let own = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
+        let mut choices: Vec<poni_core::settings::LockApp> = self.st.settings.auto_lock_apps.clone();
+        for f in crate::screentime::running_apps(own) {
+            if !choices.iter().any(|c| c.key == f.key) {
+                choices.push(poni_core::settings::LockApp { key: f.key, name: f.name });
+            }
+        }
+        let mut labels: Vec<(String, bool)> = choices.iter().map(|c| (c.name.clone(), self.st.settings.auto_lock_apps.iter().any(|a| a.key == c.key))).collect();
+        if labels.is_empty() {
+            labels.push(("No apps open: open the game first".into(), false));
+        }
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        if let Some(c) = tray::pick(owner, pt, &labels).and_then(|i| choices.get(i)).cloned() {
+            let before = self.st.settings.clone();
+            let list = &mut self.st.settings.auto_lock_apps;
+            match list.iter().position(|a| a.key == c.key) {
+                Some(i) => {
+                    list.remove(i);
+                }
+                None => list.push(c),
+            }
+            pinfo!("lock: {} app(s) lock the island", list.len());
+            self.settings_changed(&before);
+            self.save_settings();
+        }
+        if let Some(w) = self.settings_win.as_mut() {
+            w.view.dirty = true;
+        }
     }
 
     /// Alt+Shift+S belongs to Poni only while the Script page can read.
@@ -3249,18 +3376,19 @@ impl App {
         usage.prune(&self.st.local.day_key());
         self.st.screen = usage;
         self.screen.get_or_insert_with(Default::default);
-        services::fullscreen::report_foreground(true);
+        self.sync_front_reports();
         pinfo!("screen time: counting");
         self.screen_presence();
     }
 
     /// Screen time went off: nothing counts, and the counted days go.
     fn screentime_off(&mut self) {
-        services::fullscreen::report_foreground(false);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_SCREEN);
         }
         self.screen = None;
+        // The hook keeps saying which window is in front for the island's lock.
+        self.sync_front_reports();
         self.st.screen = poni_core::screentime::Usage::default();
         self.st.screen_live = None;
         self.st.screen_icons.clear();
@@ -3679,7 +3807,7 @@ impl App {
     /// Where the window takes the mouse now (see [`hit_mask_for`]).
     fn hit_mask(&self) -> HitMask {
         // Locked: nothing on the closed island takes the pointer.
-        if self.island_locked && !self.expanded {
+        if self.locked() && !self.expanded {
             return HitMask { rect: None, notch: None, pill: None };
         }
         hit_mask_for(&self.island, self.cx, self.expanded, self.rests_hidden())
@@ -4757,6 +4885,7 @@ impl App {
                 Command::Notify(c) => self.notify_cmd(c),
                 Command::Notes(c) => self.notes_cmd(c),
                 Command::PickMic => self.pick_mic(),
+                Command::PickLockApps => self.pick_lock_apps(),
                 Command::PickStartPage => self.pick_start_page(),
                 Command::BackupExport => self.backup_export(),
                 Command::BackupImport => self.backup_import(),
