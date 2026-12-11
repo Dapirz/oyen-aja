@@ -390,7 +390,6 @@ fn status_line(ui: &mut Ui, st: &AppState, now: f64, lines: &[Line], wpm: u32, f
     }
     let (full, short) = match st.script_hidden {
         Some(true) => ("Hidden from screen shares", "Hidden from shares"),
-        _ if cfg!(target_os = "macos") => ("Shows in full-screen shares", "Shows in shares"),
         _ => ("Shows in screen shares", "Shows in shares"),
     };
     if ui.c.measure(full, style, f32::MAX).0 <= room { full } else { short }.into()

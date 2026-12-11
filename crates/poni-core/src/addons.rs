@@ -73,9 +73,6 @@ pub struct Addon {
     pub title: &'static str,
     /// What it does, in one line, for the Add-ons page.
     pub blurb: &'static str,
-    /// The same in the Mac app, where `blurb` gives Windows' reason (None:
-    /// `blurb` there too).
-    pub mac_blurb: Option<&'static str>,
     /// The release that holds this version of the files.
     pub tag: &'static str,
     pub files: &'static [AddonFile],
@@ -126,7 +123,6 @@ pub const PRAYER_TIMES: Addon = Addon {
     id: "sholat",
     title: "Prayer times",
     blurb: "Today's times for your city and a reminder in the island.",
-    mac_blurb: None,
     tag: "addon-sholat-3",
     on_by_default: false,
     files: &[
@@ -151,7 +147,6 @@ pub const JAPANESE_READINGS: Addon = Addon {
     id: "ja",
     title: "Japanese readings",
     blurb: "Romaji under kanji in Japanese lyrics, where Windows can't read them.",
-    mac_blurb: Some("Romaji under kanji in Japanese lyrics."),
     tag: "addon-ja-1",
     on_by_default: false,
     files: &[
@@ -167,7 +162,6 @@ pub const SCRIPT_READER: Addon = Addon {
     id: "script",
     title: "Script reader",
     blurb: "A teleprompter under your webcam, left out of screen shares.",
-    mac_blurb: Some("A teleprompter under your webcam."),
     tag: "",
     files: &[],
     on_by_default: false,
@@ -181,7 +175,6 @@ pub const CLIPBOARD: Addon = Addon {
     id: "clipboard",
     title: "Clipboard history",
     blurb: "The text you copy lately, one click from copying again.",
-    mac_blurb: None,
     tag: "",
     files: &[],
     on_by_default: false,
@@ -194,7 +187,6 @@ pub const SCREEN_TIME: Addon = Addon {
     id: "screentime",
     title: "Screen time",
     blurb: "How long each app was in front, today and this week.",
-    mac_blurb: None,
     tag: "",
     files: &[],
     on_by_default: false,
@@ -210,7 +202,6 @@ pub const MEETING_NOTES: Addon = Addon {
     id: "notes",
     title: "Meeting notes",
     blurb: "Records a meeting; Gemini writes the notes and transcript.",
-    mac_blurb: None,
     tag: "",
     files: &[],
     on_by_default: false,
@@ -222,7 +213,6 @@ pub const PING: Addon = Addon {
     id: "ping",
     title: "Ping",
     blurb: "Pings 8.8.8.8 every second; the time shows by the clock.",
-    mac_blurb: None,
     tag: "",
     files: &[],
     on_by_default: false,
@@ -235,7 +225,6 @@ pub const NET_SPEED: Addon = Addon {
     id: "netspeed",
     title: "Net speed",
     blurb: "Download and upload speed every second, by the clock.",
-    mac_blurb: None,
     tag: "",
     files: &[],
     on_by_default: false,
@@ -247,7 +236,6 @@ pub const TASKS: Addon = Addon {
     id: "tasks",
     title: "Tasks",
     blurb: "A short to-do list one hover away.",
-    mac_blurb: None,
     tag: "",
     files: &[],
     on_by_default: true,
@@ -259,7 +247,6 @@ pub const FOCUS: Addon = Addon {
     id: "focus",
     title: "Focus",
     blurb: "A Pomodoro timer that counts down on the island.",
-    mac_blurb: None,
     tag: "",
     files: &[],
     on_by_default: true,
@@ -273,7 +260,6 @@ pub const NOTIFICATIONS: Addon = Addon {
     id: "notifications",
     title: "Notifications",
     blurb: "Messages from the apps you pick, on the island.",
-    mac_blurb: Some("Messages from the apps you pick, on the island."),
     tag: "",
     files: &[],
     on_by_default: true,
@@ -333,11 +319,11 @@ impl Status {
         !matches!(self, Status::Off | Status::Unpinned)
     }
 
-    /// The line under the add-on's name; `mac`: in the Mac app.
-    pub fn line(self, addon: &Addon, mac: bool) -> String {
-        let here = if mac { "this Mac" } else { "this PC" };
+    /// The line under the add-on's name.
+    pub fn line(self, addon: &Addon) -> String {
+        let here = "this PC";
         match self {
-            Status::Off => addon.mac_blurb.filter(|_| mac).unwrap_or(addon.blurb).to_string(),
+            Status::Off => addon.blurb.to_string(),
             Status::Checking => format!("Checking its files on {here}"),
             Status::Downloading { done, total } => format!("Downloading · {} of {}", fmt_bytes(done), fmt_bytes(total)),
             Status::Waiting => "No internet. It downloads by itself once you're back online.".to_string(),
@@ -384,8 +370,7 @@ mod tests {
     fn script_reader_is_built_in() {
         assert!(!SCRIPT_READER.downloads() && SCRIPT_READER.size() == 0);
         assert!(PRAYER_TIMES.downloads() && JAPANESE_READINGS.downloads());
-        assert_eq!(Status::Ready.line(&SCRIPT_READER, false), "On");
-        assert_eq!(Status::Off.line(&SCRIPT_READER, true), "A teleprompter under your webcam.");
+        assert_eq!(Status::Ready.line(&SCRIPT_READER), "On");
         assert_eq!(Addon::find("script"), Some(&SCRIPT_READER));
     }
 
@@ -394,7 +379,7 @@ mod tests {
         for a in [&SCRIPT_READER] {
             assert!(!a.downloads() && a.size() == 0, "{}", a.id);
             assert_eq!(Addon::find(a.id), Some(a));
-            assert_eq!(Status::Ready.line(a, false), "On");
+            assert_eq!(Status::Ready.line(a), "On");
             assert!(!Settings::default().addon_on(a.id), "{} is off for everyone until they switch it on", a.id);
         }
         // Clipboard history is built in again, off until switched on.
@@ -446,12 +431,8 @@ mod tests {
                 "https://github.com/lucacadalora/oyenza-studio/releases/download/addon-ja-1/ja-readings.dic.zst"
             ]
         );
-        assert_eq!(Status::Off.line(ja, false), ja.blurb);
-        assert_eq!(Status::Ready.line(ja, false), "On · 3.8 MB on this PC");
-        // The Mac app has no Windows reason to give, and says Mac.
-        assert_eq!(Status::Off.line(ja, true), "Romaji under kanji in Japanese lyrics.");
-        assert_eq!(Status::Checking.line(ja, true), "Checking its files on this Mac");
-        assert_eq!(Status::Ready.line(ja, true), "On · 3.8 MB on this Mac");
+        assert_eq!(Status::Off.line(ja), ja.blurb);
+        assert_eq!(Status::Ready.line(ja), "On · 3.8 MB on this PC");
     }
 
     #[test]
@@ -486,10 +467,9 @@ mod tests {
     #[test]
     fn lines_say_what_is_happening() {
         let a = &PRAYER_TIMES;
-        assert_eq!(Status::Off.line(a, false), a.blurb);
-        assert_eq!(Status::Off.line(a, true), a.blurb, "no Mac line of its own: the same");
-        assert_eq!(Status::Downloading { done: 500_000, total: a.size() }.line(a, false), "Downloading · 500 KB of 959 KB");
-        assert_eq!(Status::Ready.line(a, false), "On · 959 KB on this PC");
+        assert_eq!(Status::Off.line(a), a.blurb);
+        assert_eq!(Status::Downloading { done: 500_000, total: a.size() }.line(a), "Downloading · 500 KB of 959 KB");
+        assert_eq!(Status::Ready.line(a), "On · 959 KB on this PC");
         assert!(!Status::Off.is_on() && Status::Waiting.is_on() && Status::Failed.is_on());
         assert_eq!(Status::Downloading { done: 1, total: 4 }.progress(), Some(0.25));
         assert_eq!(Status::Downloading { done: 0, total: 0 }.progress(), Some(0.0));
@@ -524,7 +504,6 @@ mod tests {
             id: "soon",
             title: "Soon",
             blurb: "Not out yet.",
-            mac_blurb: None,
             tag: "addon-soon-1",
             on_by_default: false,
             files: &[
@@ -551,8 +530,7 @@ mod tests {
         // The switch stays off and the line says why; nothing comes in.
         let s = Status::Unpinned;
         assert!(!s.is_on() && s.progress().is_none());
-        assert_eq!(s.line(&SOON, false), "This version can't get its files yet, so it stays off.");
-        assert_eq!(s.line(&SOON, true), s.line(&SOON, false));
+        assert_eq!(s.line(&SOON), "This version can't get its files yet, so it stays off.");
         assert!(ja_offer(s).is_some_and(|(_, click)| !click));
     }
 
@@ -584,13 +562,12 @@ mod tests {
             id: "big",
             title: "Big",
             blurb: "Big tools.",
-            mac_blurb: None,
             tag: "addon-big-1",
             on_by_default: false,
             files: &[AddonFile { name: "big.exe", size: 30_100_000, sha256: "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d", url: None }],
         };
         assert_eq!(fmt_bytes(BIG.size()), "30 MB", "its size on the page while it's off");
-        assert_eq!(Status::Downloading { done: 12_345_678, total: BIG.size() }.line(&BIG, false), "Downloading · 12 MB of 30 MB");
-        assert_eq!(Status::Ready.line(&BIG, false), "On · 30 MB on this PC");
+        assert_eq!(Status::Downloading { done: 12_345_678, total: BIG.size() }.line(&BIG), "Downloading · 12 MB of 30 MB");
+        assert_eq!(Status::Ready.line(&BIG), "On · 30 MB on this PC");
     }
 }

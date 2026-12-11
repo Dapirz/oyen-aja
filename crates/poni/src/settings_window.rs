@@ -471,12 +471,8 @@ const THEMES: [(Theme, &str, &str); 5] = [
     (Theme::Pill, "Pill", "Floats just below the top edge"),
     (Theme::Diorama, "Diorama", "A little place that keeps your day"),
 ];
-/// Start with Windows, or at login on a Mac (its menu bar says so).
-const AUTOSTART: (&str, &str) = if cfg!(target_os = "macos") {
-    ("Start at login", "Opens Hihu Island when you log in")
-} else {
-    ("Start with Windows", "Opens Hihu Island when you sign in")
-};
+/// Start with Windows.
+const AUTOSTART: (&str, &str) = ("Start with Windows", "Opens Hihu Island when you sign in");
 /// The closed island's size, in percent of its own.
 const CLOSED_SIZE: [(u32, &str); 3] = [(90, "Small"), (100, "Normal"), (115, "Large")];
 /// How opaque Smoke's black is while closed (%).
