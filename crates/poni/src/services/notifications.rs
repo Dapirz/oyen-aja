@@ -275,7 +275,7 @@ const LOGO_PX: u32 = 96;
 fn fetch_logo(app_id: String, sink: EventSink) {
     {
         let mut asked = LOGOS_ASKED.lock().unwrap_or_else(|p| p.into_inner());
-        if asked.iter().any(|a| *a == app_id) {
+        if asked.contains(&app_id) {
             return;
         }
         asked.push(app_id.clone());

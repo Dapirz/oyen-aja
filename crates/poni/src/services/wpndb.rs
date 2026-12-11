@@ -35,7 +35,9 @@ struct Sqlite {
     close: unsafe extern "system" fn(Db) -> i32,
 }
 
-/// Windows' SQLite, once (None where it isn't there).
+/// Windows' SQLite, once (None where it isn't there). Each transmute's
+/// target is the `Sqlite` field it fills, so it is written there.
+#[allow(clippy::missing_transmute_annotations)]
 fn sqlite() -> Option<&'static Sqlite> {
     static LIB: OnceLock<Option<Sqlite>> = OnceLock::new();
     LIB.get_or_init(|| unsafe {

@@ -1568,7 +1568,7 @@ impl App {
         match msg {
             services::keys::WM_APP_KEY => {
                 self.on_key(wp.0, lp.0 != 0);
-                return Some(LRESULT(0));
+                Some(LRESULT(0))
             }
             WM_APP_TRAY => {
                 let ev = (lp.0 & 0xffff) as u32;
@@ -2236,7 +2236,7 @@ impl App {
         }
         // Windows' brightness pop-up: back when it's no longer kept away.
         let osd = |s: &Settings| (s.hud_brightness || s.hud_volume) && s.hud_hide_windows_brightness;
-        if osd(&before) && !osd(&self.st.settings) && self.selftest.is_none() {
+        if osd(before) && !osd(&self.st.settings) && self.selftest.is_none() {
             services::osd::restore();
         }
         // The keys the pop-ups answer.

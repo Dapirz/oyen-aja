@@ -55,10 +55,7 @@ pub fn height(st: &AppState) -> f32 {
 
 /// The page's rows: every add-on offered.
 fn rows(_st: &AppState) -> Vec<&'static Addon> {
-    OFFERED
-        .iter()
-        .copied()
-        .collect()
+    OFFERED.to_vec()
 }
 
 fn row_h(n: usize) -> f32 {

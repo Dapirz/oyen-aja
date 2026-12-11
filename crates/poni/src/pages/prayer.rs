@@ -190,9 +190,9 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     } else {
         (info, false)
     };
-    ui.c.text(&info, Rect::new(gx, area.y, arc.w, INFO_H), &info_style.clone().right());
+    ui.c.text(&info, Rect::new(gx, area.y, arc.w, INFO_H), &info_style.right());
     if show_hijri {
-        ui.c.text(&hijri, Rect::new(gx, area.y, arc.w, INFO_H), &info_style.clone().color(palette::TEXT));
+        ui.c.text(&hijri, Rect::new(gx, area.y, arc.w, INFO_H), &info_style.color(palette::TEXT));
     }
     draw_day(ui, arc, &site, &times, day, now, next, accent);
 

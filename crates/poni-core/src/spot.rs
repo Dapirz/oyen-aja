@@ -50,7 +50,7 @@ pub fn nudge(x: Option<f32>, steps: i32) -> Option<f32> {
     // Whole steps from the middle, so the row comes back to it exactly.
     let k = ((at - 0.5) / STEP).round() as i32 + steps;
     let k = k.clamp(-9, 9);
-    (k != 0).then(|| 0.5 + k as f32 * STEP)
+    (k != 0).then_some(0.5 + k as f32 * STEP)
 }
 
 /// What to remember for an island centred `centre` DIPs across a monitor
