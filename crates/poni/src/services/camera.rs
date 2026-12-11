@@ -10,7 +10,10 @@
 //! The microphone: Core Audio's capture sessions on every recording
 //! device; a session that is Active is an app recording. Windows says when
 //! a session starts (`IAudioSessionNotification`) and when one changes
-//! state (`IAudioSessionEvents`); the thread looks again only then.
+//! state (`IAudioSessionEvents`); the thread looks again only then. A
+//! recording device that appears later (a Bluetooth headset connecting
+//! after sign-in) or goes away is told by Core Audio too
+//! (`IMMNotificationClient`), and the thread then lists the devices again.
 //!
 //! One thread per device, `poni-camera` or `poni-mic`, there only while
 //! something needs it, asleep between Windows' calls; nothing polls.
@@ -20,17 +23,18 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, Result, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_EVENT, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
-    eCapture, AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive, IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents,
-    IAudioSessionEvents_Impl, IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDeviceEnumerator, MMDeviceEnumerator,
-    DEVICE_STATE_ACTIVE,
+    eCapture, AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive, EDataFlow, ERole, IAudioSessionControl, IAudioSessionControl2,
+    IAudioSessionEvents, IAudioSessionEvents_Impl, IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFSensorActivitiesReport, IMFSensorActivitiesReportCallback, IMFSensorActivitiesReportCallback_Impl, MFCreateSensorActivityMonitor, MFShutdown, MFStartup,
     MFSTARTUP_LITE, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE};
 
 /// What a watcher watches.
@@ -230,25 +234,91 @@ impl IAudioSessionEvents_Impl for Nudge_Impl {
     }
 }
 
-fn watch_mic(tracker: Tracker, stop: HANDLE) -> Result<()> {
-    let changed = unsafe { CreateEventW(None, false, false, PCWSTR::null())? };
-    let nudge = Nudge { changed: changed.0 as isize };
-    let new_sessions: IAudioSessionNotification = nudge.into();
-    let events: IAudioSessionEvents = new_sessions.cast()?;
-    // Every recording device that's there now (one plugged in later is
-    // seen when the watcher starts again: the dot switched, a sign-in).
-    let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+/// A recording device came, went or changed state, or the default one
+/// changed. Windows calls this on its own threads, so it only wakes the
+/// watcher.
+#[implement(IMMNotificationClient)]
+struct DevicesChanged {
+    devices: isize,
+}
+
+impl DevicesChanged {
+    fn wake(&self) {
+        unsafe {
+            let _ = SetEvent(HANDLE(self.devices as *mut _));
+        }
+    }
+}
+
+impl IMMNotificationClient_Impl for DevicesChanged_Impl {
+    fn OnDeviceStateChanged(&self, _id: &PCWSTR, _state: DEVICE_STATE) -> Result<()> {
+        self.wake();
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _id: &PCWSTR) -> Result<()> {
+        self.wake();
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _id: &PCWSTR) -> Result<()> {
+        self.wake();
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, _role: ERole, _id: &PCWSTR) -> Result<()> {
+        if flow == eCapture {
+            self.wake();
+        }
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _id: &PCWSTR, _key: &PROPERTYKEY) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The session manager of every recording device that's there now, each
+/// told to report new sessions.
+fn capture_managers(devices: &IMMDeviceEnumerator, new_sessions: &IAudioSessionNotification) -> Result<Vec<IAudioSessionManager2>> {
     let list = unsafe { devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)? };
-    let mut managers: Vec<IAudioSessionManager2> = Vec::new();
+    let mut managers = Vec::new();
     for i in 0..unsafe { list.GetCount()? } {
         let Ok(device) = (unsafe { list.Item(i) }) else { continue };
         let Ok(m) = (unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }) else { continue };
         // Windows sends new sessions only once their list has been asked for.
         let _ = unsafe { m.GetSessionEnumerator() };
-        if unsafe { m.RegisterSessionNotification(&new_sessions) }.is_ok() {
+        if unsafe { m.RegisterSessionNotification(new_sessions) }.is_ok() {
             managers.push(m);
         }
     }
+    Ok(managers)
+}
+
+fn watch_mic(tracker: Tracker, stop: HANDLE) -> Result<()> {
+    let changed = unsafe { CreateEventW(None, false, false, PCWSTR::null())? };
+    let done = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
+        Ok(devices_changed) => {
+            let done = watch_mic_with(&tracker, stop, changed, devices_changed);
+            unsafe {
+                let _ = CloseHandle(devices_changed);
+            }
+            done
+        }
+        Err(e) => Err(e),
+    };
+    unsafe {
+        let _ = CloseHandle(changed);
+    }
+    done
+}
+
+fn watch_mic_with(tracker: &Tracker, stop: HANDLE, changed: HANDLE, devices_changed: HANDLE) -> Result<()> {
+    let nudge = Nudge { changed: changed.0 as isize };
+    let new_sessions: IAudioSessionNotification = nudge.into();
+    let events: IAudioSessionEvents = new_sessions.cast()?;
+    let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+    // A recording device plugged in or removed later wakes the loop below.
+    let client: IMMNotificationClient = DevicesChanged { devices: devices_changed.0 as isize }.into();
+    let client_registered = unsafe { devices.RegisterEndpointNotificationCallback(&client) }.is_ok();
+    // Every recording device that's there now.
+    let mut managers = capture_managers(&devices, &new_sessions).unwrap_or_default();
     let mut watched: Vec<IAudioSessionControl> = Vec::new();
     loop {
         // Every session, each told to say when its state changes.
@@ -270,8 +340,17 @@ fn watch_mic(tracker: Tracker, stop: HANDLE) -> Result<()> {
             }
         }
         tracker.update(active);
-        let r = unsafe { WaitForMultipleObjects(&[stop, changed], false, INFINITE) };
-        if r != windows::Win32::Foundation::WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+        let r = unsafe { WaitForMultipleObjects(&[stop, changed, devices_changed], false, INFINITE) };
+        if r == WAIT_EVENT(WAIT_OBJECT_0.0 + 2) {
+            // The devices changed: forget the old ones and list them again.
+            for s in watched.drain(..) {
+                let _ = unsafe { s.UnregisterAudioSessionNotification(&events) };
+            }
+            for m in managers.drain(..) {
+                let _ = unsafe { m.UnregisterSessionNotification(&new_sessions) };
+            }
+            managers = capture_managers(&devices, &new_sessions).unwrap_or_default();
+        } else if r != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
             break;
         }
     }
@@ -281,8 +360,8 @@ fn watch_mic(tracker: Tracker, stop: HANDLE) -> Result<()> {
     for m in &managers {
         let _ = unsafe { m.UnregisterSessionNotification(&new_sessions) };
     }
-    unsafe {
-        let _ = CloseHandle(changed);
+    if client_registered {
+        let _ = unsafe { devices.UnregisterEndpointNotificationCallback(&client) };
     }
     Ok(())
 }
