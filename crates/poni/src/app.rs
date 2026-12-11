@@ -17,7 +17,7 @@ use crate::settings_host::{self, SettingsWindow};
 use crate::settings_window::Section;
 use crate::state::{
     AppState, HudKind, InlineAction, Locate, LyricsState, LyricsStatus, MediaSession, Notice, NoticeAction, NotifyAccess, PairedPhone, PhoneAsk,
-    PhoneDrop, PhoneTransfer, PhoneView, PrayerState,
+    PhoneDrop, PhoneTransfer, PhoneView, PowerState, PrayerState,
 };
 use crate::tray::{self, Tray};
 use crate::ui::{wid, CursorKind, Hit, Input, KeyInput, MouseButton, Ui};
@@ -25,7 +25,7 @@ use crate::window::{self, FrameClock, FrameTick, MonitorInfo};
 use crate::{dragdrop, selftest, shell};
 use poni_core::spot;
 use poni_core::addons::Status as AddonStatus;
-use poni_core::frametime::{ambient_divisor, MotionStats};
+use poni_core::frametime::{ambient_divisor, trace_line, worst_note, worst_window, FrameRow, Handler, MotionStats, StallCount};
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::pairdrop::{MeetEvent, PeerEvent};
 use poni_core::phonedrop::{Event as PhoneEvent, QrMatrix};
@@ -394,10 +394,18 @@ pub struct App {
     /// Motions logged so far, and when a hitchy one was last logged.
     motions_logged: u32,
     hitch_logged_at: f64,
-    /// Per-frame timing of the first few morphs (for the log): vblanks since
-    /// the last frame, then ms from vblank to drawing, to draw, to present
-    /// and to update the hit mask.
-    trace: Vec<(u32, [f32; 4])>,
+    /// Per-frame timing of the morph in progress (for the log): vblanks
+    /// since the last frame, ms from vblank to drawing, to draw, to present
+    /// and to update the hit mask, and the UI thread's work in between.
+    trace: Vec<FrameRow>,
+    /// While a morph runs: seconds the UI thread spent in message and event
+    /// handlers since the last frame, the longest single one, and when the
+    /// last frame was drawn.
+    work_acc: f64,
+    work_worst: Handler,
+    trace_prev_t: f64,
+    /// Morphs since start, and how many had a gap over 100 ms.
+    stalls: StallCount,
     /// DWM's counters when the morph began (refreshes, frames composed,
     /// frames missed), to tell our dropped frames from the compositor's.
     dwm_at_start: Option<(u64, u64, u64)>,
@@ -726,6 +734,10 @@ impl App {
             prev_canvas_px: None,
             mask: None,
             motion: None,
+            work_acc: 0.0,
+            work_worst: Handler::default(),
+            trace_prev_t: 0.0,
+            stalls: StallCount::default(),
             motion_name: "morph",
             motions_logged: 0,
             hitch_logged_at: f64::NEG_INFINITY,
@@ -808,6 +820,7 @@ impl App {
         self.layout_surface();
         let fake = self.selftest.is_some();
         self.st.power = services::power::query();
+        pinfo!("renderer: power {}", power_note(&self.st.power));
         services::power::register(self.helper);
         if !fake {
             services::power::register_brightness(self.helper);
@@ -1180,7 +1193,39 @@ impl App {
 
     // ------------------------------------------------------------ messages
 
+    /// Time the window message while a morph runs (the frame itself is timed
+    /// by its own columns), for the work column of the stall trace.
     fn handle_island(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
+        if self.motion.is_none() || msg == WM_APP_FRAME {
+            return self.handle_island_msg(msg, wp, lp, deferred);
+        }
+        let t0 = clock::mono();
+        let r = self.handle_island_msg(msg, wp, lp, deferred);
+        let took = clock::mono() - t0;
+        self.work_acc += took;
+        // Events inside it name themselves.
+        if msg != WM_APP_EVENT {
+            let (kind, id) = match msg {
+                WM_TIMER => ("WM_TIMER", wp.0 as u32),
+                WM_MOUSEMOVE => ("WM_MOUSEMOVE", 0),
+                WM_MOUSELEAVE => ("WM_MOUSELEAVE", 0),
+                WM_LBUTTONUP => ("WM_LBUTTONUP", 0),
+                _ => ("message", msg),
+            };
+            self.note_handler(kind, id, took);
+        }
+        r
+    }
+
+    /// Remember the longest handler since the last frame.
+    fn note_handler(&mut self, kind: &'static str, id: u32, took: f64) {
+        let ms = (took * 1000.0) as f32;
+        if ms > self.work_worst.ms {
+            self.work_worst = Handler { ms, kind, id };
+        }
+    }
+
+    fn handle_island_msg(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
         match msg {
             WM_APP_FRAME => {
                 // Clear `pending` after the frame so a slow frame can't keep the
@@ -2263,6 +2308,17 @@ impl App {
     // ------------------------------------------------------------ events
 
     pub fn on_event(&mut self, ev: AppEvent) {
+        // While a morph runs, time each event: a slow one is a stall's cause.
+        if self.motion.is_some() {
+            let (kind, t0) = (ev.kind(), clock::mono());
+            self.on_event_inner(ev);
+            self.note_handler(kind, 0, clock::mono() - t0);
+        } else {
+            self.on_event_inner(ev);
+        }
+    }
+
+    fn on_event_inner(&mut self, ev: AppEvent) {
         let now = clock::mono();
         self.st.now = now;
         let media_before = matches!(ev, AppEvent::Media(_) | AppEvent::MediaTimeline { .. }).then(|| self.media_snapshot());
@@ -2469,6 +2525,9 @@ impl App {
             AppEvent::Power(p) => {
                 let old = self.st.power;
                 self.st.power = p;
+                if p.on_ac != old.on_ac || p.saver != old.saver {
+                    pinfo!("power: now {}", power_note(&p));
+                }
                 if self.st.settings.hud_power && p.has_battery {
                     if p.on_ac != old.on_ac {
                         self.st.show_hud(HudKind::Charging { percent: p.percent, plugged: p.on_ac }, 2.2);
@@ -4307,9 +4366,23 @@ impl App {
         if self.gfx.needs_hit_mask() {
             self.update_hit_mask(now);
         }
-        if let (Some(t), true) = (tick, self.motion.is_some() && self.motions_logged < 6 && self.trace.len() < 200) {
+        // Every morph is traced (a stall is only known afterwards); it's a
+        // few clock reads a frame, and only while something moves.
+        if let (Some(t), true) = (tick, self.motion.is_some() && self.trace.len() < 400) {
             let ms = |a: f64, b: f64| ((b - a) * 1000.0) as f32;
-            self.trace.push((t.periods, [ms(t.vblank, draw_from), ms(draw_from, drawn_at), ms(drawn_at, presented_at), ms(presented_at, clock::mono())]));
+            let row = FrameRow {
+                periods: t.periods,
+                late: ms(t.vblank, draw_from),
+                draw: ms(draw_from, drawn_at),
+                present: ms(drawn_at, presented_at),
+                mask: ms(presented_at, clock::mono()),
+                work: (self.work_acc * 1000.0) as f32,
+                gap: ms(self.trace_prev_t, rendered_at),
+                worst: std::mem::take(&mut self.work_worst),
+            };
+            self.work_acc = 0.0;
+            self.trace_prev_t = rendered_at;
+            self.trace.push(row);
         }
         if !self.shown {
             self.shown = true;
@@ -4402,16 +4475,30 @@ impl App {
                     m.frame(t);
                 }
                 let early = self.motions_logged < 20;
+                if m.frames >= 4 {
+                    self.stalls.add(m.worst_gap);
+                }
                 if m.frames >= 4 && (early || (m.hitches > 0 && t - self.hitch_logged_at > 60.0)) {
                     let dwm = match (self.dwm_at_start, dwm_counters()) {
                         (Some(a), Some(b)) => format!(", dwm {} refreshes / {} composed / {} missed", b.0.wrapping_sub(a.0), b.1.wrapping_sub(a.1), b.2.wrapping_sub(a.2)),
                         _ => String::new(),
                     };
-                    self.log_queue.push(format!("{} ({}{dwm})", m.summary(), self.renderer_name()));
+                    let count = if m.hitches > 0 { format!(" {}", self.stalls.note()) } else { String::new() };
+                    self.log_queue.push(format!("{} ({}{dwm}){count}", m.summary(), self.renderer_name()));
+                    // The first morphs show every frame; a morph with hitches
+                    // shows what was around its worst gap, and what the UI
+                    // thread was doing there.
+                    if m.hitches > 0 && !self.trace.is_empty() {
+                        let range = worst_window(&self.trace);
+                        let worst = self.trace[range.clone()].iter().fold(self.trace[range.start], |a, r| if r.gap > a.gap { *r } else { a });
+                        self.log_queue.push(worst_note(&worst));
+                        if self.motions_logged >= 6 {
+                            self.log_queue.push(format!("  frames {}-{} of {}:", range.start + 1, range.end, self.trace.len()));
+                            self.log_queue.push(trace_line(&self.trace[range]));
+                        }
+                    }
                     if self.motions_logged < 6 && !self.trace.is_empty() {
-                        let col = |i: usize| self.trace.iter().map(|f| format!("{:.1}", f.1[i])).collect::<Vec<_>>().join(" ");
-                        let periods: Vec<String> = self.trace.iter().map(|f| f.0.to_string()).collect();
-                        self.log_queue.push(format!("  vblanks {}; late ms {}; draw ms {}; present ms {}; mask ms {}", periods.join(" "), col(0), col(1), col(2), col(3)));
+                        self.log_queue.push(trace_line(&self.trace));
                     }
                     self.motions_logged += 1;
                     if !early {
@@ -4426,6 +4513,9 @@ impl App {
                 None => {
                     self.motion = Some(MotionStats::begin(self.motion_name, t, period, dt));
                     self.trace.clear();
+                    self.work_acc = 0.0;
+                    self.work_worst = Handler::default();
+                    self.trace_prev_t = t;
                     self.dwm_at_start = dwm_counters();
                 }
             }
@@ -5881,6 +5971,16 @@ fn hit_mask_for(island: &Island, cx: f32, expanded: bool, hidden: bool) -> HitMa
 }
 
 /// Name of a morph for the motion log.
+/// "on AC, battery saver off" for the log.
+fn power_note(p: &PowerState) -> String {
+    let source = match (p.has_battery, p.on_ac) {
+        (false, _) => "no battery, on AC",
+        (true, true) => "on AC",
+        (true, false) => "on battery",
+    };
+    format!("{source}, battery saver {}", if p.saver { "on" } else { "off" })
+}
+
 fn motion_name(from: &Mode, to: &Mode) -> &'static str {
     match (from, to) {
         (Mode::Expanded(_), Mode::Expanded(_)) => "page",

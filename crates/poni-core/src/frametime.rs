@@ -194,9 +194,156 @@ impl MotionStats {
     }
 }
 
+/// What the longest single handler in a gap between two frames was: how
+/// long it ran (ms), and what it handled (`kind`, plus a number where one
+/// helps: a timer's id, a window message's code). `ms` 0 = none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Handler {
+    pub ms: f32,
+    pub kind: &'static str,
+    pub id: u32,
+}
+
+/// One drawn frame of a motion, as the log's trace shows it (all ms).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameRow {
+    /// Refresh periods since the previous frame.
+    pub periods: u32,
+    /// Vblank to the start of drawing.
+    pub late: f32,
+    pub draw: f32,
+    pub present: f32,
+    pub mask: f32,
+    /// UI thread busy with messages and events between the previous frame's
+    /// end and this frame's draw (waiting excluded).
+    pub work: f32,
+    /// Time since the previous frame was drawn.
+    pub gap: f32,
+    /// The longest single handler within `work`.
+    pub worst: Handler,
+}
+
+/// Frames kept either side of the worst gap in a short trace.
+const TRACE_AROUND: usize = 3;
+
+/// The rows to show around the motion's worst gap: that frame (the first
+/// one if several tie) and up to 3 before and after.
+pub fn worst_window(rows: &[FrameRow]) -> std::ops::Range<usize> {
+    if rows.is_empty() {
+        return 0..0;
+    }
+    let mut worst = 0;
+    for (i, r) in rows.iter().enumerate() {
+        if r.gap > rows[worst].gap {
+            worst = i;
+        }
+    }
+    worst.saturating_sub(TRACE_AROUND)..(worst + TRACE_AROUND + 1).min(rows.len())
+}
+
+/// The trace as one log line: a column per measure, a number per frame.
+pub fn trace_line(rows: &[FrameRow]) -> String {
+    let col = |f: fn(&FrameRow) -> f32| rows.iter().map(|r| format!("{:.1}", f(r))).collect::<Vec<_>>().join(" ");
+    let periods: Vec<String> = rows.iter().map(|r| r.periods.to_string()).collect();
+    format!(
+        "  vblanks {}; late ms {}; draw ms {}; present ms {}; mask ms {}; work ms {}",
+        periods.join(" "),
+        col(|r| r.late),
+        col(|r| r.draw),
+        col(|r| r.present),
+        col(|r| r.mask),
+        col(|r| r.work)
+    )
+}
+
+/// "worst gap 412 ms: work 398 ms in AppEvent::Media" for a frame row.
+pub fn worst_note(r: &FrameRow) -> String {
+    let mut s = format!("  worst gap {:.0} ms: work {:.0} ms", r.gap, r.work);
+    let h = r.worst;
+    if h.ms > 0.0 {
+        match (h.kind, h.id) {
+            ("message", id) => s.push_str(&format!(" in message 0x{id:x} ({:.0} ms)", h.ms)),
+            (kind, 0) => s.push_str(&format!(" in {kind} ({:.0} ms)", h.ms)),
+            (kind, id) => s.push_str(&format!(" in {kind} {id} ({:.0} ms)", h.ms)),
+        }
+    }
+    s
+}
+
+/// How many motions since start had a gap between frames over 100 ms.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StallCount {
+    pub motions: u32,
+    pub stalled: u32,
+}
+
+impl StallCount {
+    /// Gap (seconds) that counts as a stall.
+    pub const STALL: f64 = 0.1;
+
+    /// A motion ended; its longest gap between frames, in seconds.
+    pub fn add(&mut self, worst_gap: f64) {
+        self.motions += 1;
+        if worst_gap > Self::STALL {
+            self.stalled += 1;
+        }
+    }
+
+    pub fn note(&self) -> String {
+        format!("({} of {} motions since start had a gap over 100 ms)", self.stalled, self.motions)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(gap: f32) -> FrameRow {
+        FrameRow { gap, periods: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn short_trace_is_centred_on_the_worst_gap() {
+        let mut rows: Vec<FrameRow> = (0..30).map(|_| row(7.0)).collect();
+        rows[12].gap = 412.0;
+        rows[20].gap = 150.0;
+        assert_eq!(worst_window(&rows), 9..16);
+        // Near either end the window is cut, not shifted.
+        rows[12].gap = 7.0;
+        rows[1].gap = 300.0;
+        assert_eq!(worst_window(&rows), 0..5);
+        rows[1].gap = 7.0;
+        rows[29].gap = 300.0;
+        assert_eq!(worst_window(&rows), 26..30);
+        // Ties pick the first; a short motion shows all of it; none shows none.
+        assert_eq!(worst_window(&[row(5.0), row(5.0)]), 0..2);
+        assert_eq!(worst_window(&[]), 0..0);
+    }
+
+    #[test]
+    fn the_worst_frame_names_its_handler() {
+        let mut r = row(412.0);
+        r.work = 398.0;
+        assert_eq!(worst_note(&r), "  worst gap 412 ms: work 398 ms");
+        r.worst = Handler { ms: 390.0, kind: "AppEvent::Media", id: 0 };
+        assert_eq!(worst_note(&r), "  worst gap 412 ms: work 398 ms in AppEvent::Media (390 ms)");
+        r.worst = Handler { ms: 90.0, kind: "WM_TIMER", id: 12 };
+        assert!(worst_note(&r).ends_with("in WM_TIMER 12 (90 ms)"));
+        let line = trace_line(&[r, row(7.0)]);
+        assert!(line.starts_with("  vblanks 1 1; late ms 0.0 0.0;"), "{line}");
+        assert!(line.ends_with("work ms 398.0 0.0"), "{line}");
+    }
+
+    #[test]
+    fn stalls_are_counted_per_motion() {
+        let mut c = StallCount::default();
+        c.add(0.007);
+        c.add(0.1); // exactly 100 ms is not over
+        c.add(0.412);
+        c.add(0.85);
+        assert_eq!((c.stalled, c.motions), (2, 4));
+        assert_eq!(c.note(), "(2 of 4 motions since start had a gap over 100 ms)");
+    }
 
     /// Deterministic pseudo-random jitter in 0..1.
     fn jitter(i: u64) -> f64 {

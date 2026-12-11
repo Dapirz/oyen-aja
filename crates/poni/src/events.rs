@@ -156,3 +156,44 @@ pub enum AppEvent {
     /// The Glass theme's screen copy has new pixels (or stopped).
     Backdrop,
 }
+
+impl AppEvent {
+    /// A short name for the frame-stall log: which handler took the time.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            AppEvent::MicMute(..) => "AppEvent::MicMute",
+            AppEvent::FrontWindow(..) => "AppEvent::FrontWindow",
+            AppEvent::ScreenIcon(..) => "AppEvent::ScreenIcon",
+            AppEvent::ClipboardText(..) => "AppEvent::ClipboardText",
+            AppEvent::Media(..) => "AppEvent::Media",
+            AppEvent::Ping(..) => "AppEvent::Ping",
+            AppEvent::NetSpeed(..) => "AppEvent::NetSpeed",
+            AppEvent::AppleMusic(..) => "AppEvent::AppleMusic",
+            AppEvent::Power(..) => "AppEvent::Power",
+            AppEvent::Fullscreen(..) => "AppEvent::Fullscreen",
+            AppEvent::TopWindows(..) => "AppEvent::TopWindows",
+            AppEvent::ShelfAdd(..) => "AppEvent::ShelfAdd",
+            AppEvent::DragHover(..) => "AppEvent::DragHover",
+            AppEvent::Phone(..) => "AppEvent::Phone",
+            AppEvent::Paired(..) => "AppEvent::Paired",
+            AppEvent::Located(..) => "AppEvent::Located",
+            AppEvent::Notify(..) => "AppEvent::Notify",
+            AppEvent::Autostart(..) => "AppEvent::Autostart",
+            AppEvent::Notes(..) => "AppEvent::Notes",
+            AppEvent::NotesStopped(..) => "AppEvent::NotesStopped",
+            AppEvent::Foreground => "AppEvent::Foreground",
+            AppEvent::AdzanEnded => "AppEvent::AdzanEnded",
+            AppEvent::Backdrop => "AppEvent::Backdrop",
+            AppEvent::Camera { .. } => "AppEvent::Camera",
+            AppEvent::InUse { .. } => "AppEvent::InUse",
+            AppEvent::MediaTimeline { .. } => "AppEvent::MediaTimeline",
+            AppEvent::MediaArt { .. } => "AppEvent::MediaArt",
+            AppEvent::Lyrics { .. } => "AppEvent::Lyrics",
+            AppEvent::Volume { .. } => "AppEvent::Volume",
+            AppEvent::Bluetooth { .. } => "AppEvent::Bluetooth",
+            AppEvent::ShelfThumb { .. } => "AppEvent::ShelfThumb",
+            AppEvent::Addon { .. } => "AppEvent::Addon",
+            AppEvent::Cities { .. } => "AppEvent::Cities",
+        }
+    }
+}
