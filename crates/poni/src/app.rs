@@ -477,7 +477,7 @@ pub struct App {
     wheel_t: f64,
     page_switch_t: f64,
     /// Session locked / display off: pause ambient animation.
-    locked: bool,
+    session_locked: bool,
     display_off: bool,
     tray_retries: u32,
     /// Content of the previous mode, fading out while the outline morphs:
@@ -780,7 +780,7 @@ impl App {
             wheel_acc: 0.0,
             wheel_t: 0.0,
             page_switch_t: 0.0,
-            locked: false,
+            session_locked: false,
             display_off: false,
             tray_retries: 0,
             outgoing: None,
@@ -1622,8 +1622,8 @@ impl App {
             }
             WM_WTSSESSION_CHANGE_ => {
                 match wp.0 {
-                    WTS_SESSION_LOCK_ => self.locked = true,
-                    WTS_SESSION_UNLOCK_ => self.locked = false,
+                    WTS_SESSION_LOCK_ => self.session_locked = true,
+                    WTS_SESSION_UNLOCK_ => self.session_locked = false,
                     _ => {}
                 }
                 self.screen_presence();
@@ -3053,7 +3053,7 @@ impl App {
     /// island may close once nothing holds it, and the shortcut is Poni's
     /// only while there's a script to read on the page.
     fn script_tick(&mut self) {
-        let shown = self.expanded && self.st.page == PageKind::Script && !self.locked && !self.display_off && !self.fullscreen_hidden;
+        let shown = self.expanded && self.st.page == PageKind::Script && !self.session_locked && !self.display_off && !self.fullscreen_hidden;
         self.script_shown = shown;
         if !shown && self.st.script.playing() {
             self.st.script.pause(self.st.now);
@@ -3491,12 +3491,9 @@ impl App {
 
     /// Someone can be at the PC: not locked, the screen on.
     fn screen_present(&self) -> bool {
-        !self.locked && !self.display_off
+        !self.session_locked && !self.display_off
     }
 
-    /// The PC was locked or unlocked, or its screen went off or on: the
-    /// stretch ends while nobody's there, and the minute's look rests; back,
-    /// a stretch starts for what's in front.
     /// The Ping add-on pings while it's on and someone can see the island
     /// (not while the session is locked, the display is off or a full-screen
     /// app hides the island) and battery saver is off; otherwise
@@ -3523,7 +3520,7 @@ impl App {
     /// see the island (the session isn't locked, the display is on, no
     /// full-screen app has hidden it) and battery saver is off.
     fn network_addons_run(&self) -> bool {
-        !self.locked && !self.display_off && !self.fullscreen_hidden && !self.st.power.saver && self.selftest.is_none()
+        !self.session_locked && !self.display_off && !self.fullscreen_hidden && !self.st.power.saver && self.selftest.is_none()
     }
 
     /// The Net speed add-on's thread runs while it's on and someone can
@@ -3545,6 +3542,9 @@ impl App {
         }
     }
 
+    /// The PC was locked or unlocked, or its screen went off or on: the
+    /// stretch ends while nobody's there, and the minute's look rests; back,
+    /// a stretch starts for what's in front.
     fn screen_presence(&mut self) {
         self.sync_ping();
         self.sync_net_speed();
@@ -4212,7 +4212,7 @@ impl App {
         let copy_on = glass_theme
             && self.selftest.is_none()
             && !hidden_idle
-            && !self.locked
+            && !self.session_locked
             && !self.display_off
             && !self.fullscreen_on
             && matches!(self.gfx.renderer(), crate::gfx::Renderer::Gpu { .. });
@@ -4420,7 +4420,7 @@ impl App {
         // at the display's full refresh rate; ambient motion runs on every
         // n-th refresh (the playing island at its Frame rate setting, a
         // drifting progress bar near 30) and pauses while the session is locked or the display off.
-        let ambient_ok = !self.locked && !self.display_off;
+        let ambient_ok = !self.session_locked && !self.display_off;
         let eq_live = ambient_ok && activities::is_live(&self.mode, &self.st);
         let drift_live = ambient_ok && ui_live;
         self.glass_moving = glass_moving;
@@ -4573,7 +4573,7 @@ impl App {
         // locked or the display is off, so they rest then (the lock and
         // display events ask for a frame, which picks them up again).
         let singing = self.mode == Mode::Activity(activities::Activity::Media);
-        let watched = visible && !((pill::on(self.st.settings.theme) || singing) && (self.locked || self.display_off));
+        let watched = visible && !((pill::on(self.st.settings.theme) || singing) && (self.session_locked || self.display_off));
         if let Some(t) = activities::next_wake(&self.mode, &self.st).filter(|_| watched) {
             consider(t);
         }
@@ -4581,7 +4581,7 @@ impl App {
             // A page's own changes rest while nobody is at the PC (the Prayer
             // page's countdown ticks every second); the lock and display
             // events ask for a frame, which picks them up again.
-            let away = self.locked || self.display_off;
+            let away = self.session_locked || self.display_off;
             if let Some(t) = pages::next_wake(p, &self.st).filter(|_| visible && !away) {
                 consider(t + 0.005);
             }
@@ -5249,7 +5249,7 @@ impl App {
                     self.sync_banners();
                 }
                 // Nobody would see it: Windows keeps it in its own list.
-                if !shows || self.locked || self.display_off {
+                if !shows || self.session_locked || self.display_off {
                     return;
                 }
                 if let Some(n) = pages::notifications::message_notice(&seen, &self.st.settings.notifications, self.st.accent, self.st.now) {

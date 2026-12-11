@@ -92,6 +92,9 @@ thread_local! {
     static WATCH: RefCell<Option<Rc<Watch>>> = const { RefCell::new(None) };
 }
 
+/// `ERROR_INVALID_THREAD_ID` as an HRESULT (0x800705A4): the thread the hook
+/// was meant for ended between looking it up and hooking it.
+const ERROR_INVALID_THREAD_ID: u32 = 0x8007_05A4;
 static WARNED_THREAD_HOOK: AtomicBool = AtomicBool::new(false);
 
 /// Shared by the AppBar path and the WinEvent callbacks (UI thread only).
@@ -377,7 +380,13 @@ impl ThreadHooks {
         let loc = hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE);
         if loc.is_invalid() {
             if !WARNED_THREAD_HOOK.swap(true, Ordering::Relaxed) {
-                crate::pwarn!("fullscreen: location hook failed ({})", windows::core::Error::from_win32());
+                let err = windows::core::Error::from_win32();
+                if err.code().0 as u32 == ERROR_INVALID_THREAD_ID {
+                    // Harmless: the window was gone before the hook went on.
+                    crate::pinfo!("fullscreen: no location hook: that window's thread already ended");
+                } else {
+                    crate::pwarn!("fullscreen: location hook failed ({err})");
+                }
             }
             return None;
         }
