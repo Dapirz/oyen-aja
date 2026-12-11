@@ -45,16 +45,20 @@ impl Drop for NetMeter {
     }
 }
 
-/// Bytes received and sent so far by the adapters that are up and are
-/// hardware (Wi-Fi, Ethernet, a phone's USB tether): not the loopback, and
-/// not the filter and virtual adapters stacked on them, whose bytes are the
-/// same bytes counted again.
-fn totals() -> Option<(u64, u64)> {
+/// One adapter's cumulative counters: its `InterfaceLuid` value, bytes
+/// received, bytes sent.
+type Counter = (u64, u64, u64);
+
+/// The counters of the adapters that are up and are hardware (Wi-Fi,
+/// Ethernet, a phone's USB tether): not the loopback, and not the filter
+/// and virtual adapters stacked on them, whose bytes are the same bytes
+/// counted again.
+fn counters() -> Option<Vec<Counter>> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
         return None;
     }
-    let mut sum = (0u64, 0u64);
+    let mut list = Vec::new();
     // SAFETY: GetIfTable2 succeeded: `table` holds NumEntries rows, freed below.
     unsafe {
         let n = (*table).NumEntries as usize;
@@ -62,28 +66,40 @@ fn totals() -> Option<(u64, u64)> {
         for r in rows {
             let hardware = r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
             if hardware && r.Type != LOOPBACK && r.OperStatus.0 == 1 {
-                sum.0 += r.InOctets;
-                sum.1 += r.OutOctets;
+                list.push((r.InterfaceLuid.Value, r.InOctets, r.OutOctets));
             }
         }
         FreeMibTable(table.cast());
     }
-    Some(sum)
+    Some(list)
+}
+
+/// Bytes received and sent between two readings, adapter by adapter. An
+/// adapter only counts if it is in both readings and its counters did not go
+/// back: one that just came up (Wi-Fi reconnecting, a cable or tether
+/// plugged in) brings its whole lifetime total, which is not traffic of this
+/// second, so it adds nothing until the next reading.
+fn delta(then: &[Counter], now: &[Counter]) -> (u64, u64) {
+    let mut sum = (0u64, 0u64);
+    for &(id, rx, tx) in now {
+        let Some(&(_, rx0, tx0)) = then.iter().find(|c| c.0 == id) else { continue };
+        if let (Some(d), Some(u)) = (rx.checked_sub(rx0), tx.checked_sub(tx0)) {
+            sum.0 += d;
+            sum.1 += u;
+        }
+    }
+    sum
 }
 
 fn run(sink: &EventSink, stop: &AtomicBool) {
-    let mut last: Option<((u64, u64), Instant)> = None;
+    let mut last: Option<(Vec<Counter>, Instant)> = None;
     while !stop.load(Ordering::Relaxed) {
         let started = Instant::now();
-        if let Some(now) = totals() {
-            if let Some((then, at)) = last {
+        if let Some(now) = counters() {
+            if let Some((then, at)) = &last {
                 let secs = at.elapsed().as_secs_f64().max(0.2);
-                // An adapter going away makes the sum drop: no rate that second.
-                let down = now.0.checked_sub(then.0).map(|b| (b as f64 / secs) as u64);
-                let up = now.1.checked_sub(then.1).map(|b| (b as f64 / secs) as u64);
-                if let (Some(down), Some(up)) = (down, up) {
-                    sink.send(AppEvent::NetSpeed(down, up));
-                }
+                let (rx, tx) = delta(then, &now);
+                sink.send(AppEvent::NetSpeed((rx as f64 / secs) as u64, (tx as f64 / secs) as u64));
             }
             last = Some((now, Instant::now()));
         }
@@ -113,7 +129,35 @@ pub fn short(bytes_per_s: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use super::{delta, short};
+
+    #[test]
+    fn steady_traffic_adds_up_per_adapter() {
+        let then = [(1, 1_000, 100), (2, 5_000, 500)];
+        let now = [(1, 3_000, 150), (2, 5_400, 560)];
+        assert_eq!(delta(&then, &now), (2_400, 110));
+    }
+
+    #[test]
+    fn a_new_adapter_brings_no_spike() {
+        let then = [(1, 1_000, 100)];
+        let now = [(1, 2_000, 100), (2, 2_100_000_000, 900_000_000)];
+        assert_eq!(delta(&then, &now), (1_000, 0));
+    }
+
+    #[test]
+    fn an_adapter_going_away_changes_nothing_for_the_others() {
+        let then = [(1, 1_000, 100), (2, 9_000_000, 800_000)];
+        let now = [(1, 1_500, 120)];
+        assert_eq!(delta(&then, &now), (500, 20));
+    }
+
+    #[test]
+    fn a_counter_reset_adds_nothing() {
+        let then = [(1, 9_000_000, 800_000), (2, 1_000, 100)];
+        let now = [(1, 4_000, 300), (2, 1_200, 130)];
+        assert_eq!(delta(&then, &now), (200, 30));
+    }
 
     #[test]
     fn rates_are_short() {
