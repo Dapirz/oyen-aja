@@ -158,6 +158,13 @@ pub enum AppEvent {
 }
 
 impl AppEvent {
+    /// Events whose handler asks for a frame itself, only when what shows
+    /// changed: they come every second, and a frame for each would keep
+    /// the UI thread, the GPU and DWM busy while the island rests.
+    pub fn draws_itself(&self) -> bool {
+        matches!(self, AppEvent::Ping(_) | AppEvent::NetSpeed(..))
+    }
+
     /// A short name for the frame-stall log: which handler took the time.
     pub fn kind(&self) -> &'static str {
         match self {

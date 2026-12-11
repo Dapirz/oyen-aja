@@ -113,6 +113,9 @@ const WTS_SESSION_UNLOCK_: usize = 8;
 const APPLE_MUSIC_HELP_URL: &str = "https://github.com/Dapirz/oyen-aja#apple-music-lyrics";
 /// Phone drop closes itself after this long without a request from a phone.
 const PHONE_IDLE_S: f64 = 600.0;
+/// The closed island's ping number changes at most this often: a round
+/// trip on Wi-Fi wobbles every second, and each new number is a frame.
+const PING_EVERY_S: f64 = 5.0;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -427,6 +430,9 @@ pub struct App {
     clip_listener: Option<services::clipboard::ClipboardHistory>,
     /// The Ping add-on's thread, while it pings (`sync_ping`).
     pinger: Option<services::ping::Pinger>,
+    /// When the closed island's ping number last changed (it changes at
+    /// most every `PING_EVERY_S`, unless echoes are lost or come back).
+    ping_shown_at: f64,
     /// The Net speed add-on's thread, while it reads (`sync_net_speed`).
     net_meter: Option<services::netspeed::NetMeter>,
     /// Text we put on the clipboard ourselves, not to record it again.
@@ -752,6 +758,7 @@ impl App {
             making_way: false,
             clip_listener: None,
             pinger: None,
+            ping_shown_at: 0.0,
             net_meter: None,
             own_clip: None,
             clip_saved: 0,
@@ -1236,10 +1243,14 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_APP_EVENT => {
+                let mut frame = false;
                 while let Ok(ev) = self.rx.try_recv() {
+                    frame |= !ev.draws_itself();
                     self.on_event(ev);
                 }
-                self.request_frame();
+                if frame {
+                    self.request_frame();
+                }
                 Some(LRESULT(0))
             }
             WM_TIMER => {
@@ -2322,6 +2333,7 @@ impl App {
         let now = clock::mono();
         self.st.now = now;
         let media_before = matches!(ev, AppEvent::Media(_) | AppEvent::MediaTimeline { .. }).then(|| self.media_snapshot());
+        let draws_itself = ev.draws_itself();
         // What the Settings window shows that a service reports.
         let shown = matches!(
             ev,
@@ -2387,10 +2399,19 @@ impl App {
                         h.pop_front();
                     }
                     h.push_back(rtt);
-                    // A frame when the number moved enough to show, or each
-                    // echo while the graph shows.
-                    if AppState::ping_moves(self.st.ping, rtt) || self.st.ui.ping_graph {
-                        self.st.ping = Some(rtt);
+                    // The number is the median of the last few echoes and
+                    // changes at most every few seconds (each change is a
+                    // frame); lost or back shows at once, and the graph,
+                    // while it shows, gets a frame for every echo.
+                    let steady = AppState::ping_steady(&self.st.ping_history);
+                    let now = clock::mono();
+                    let flips = self.st.ping.is_none_or(|shown| shown.is_none() != steady.is_none());
+                    let due = now - self.ping_shown_at >= PING_EVERY_S && AppState::ping_moves(self.st.ping, steady);
+                    if flips || due || self.st.ui.ping_graph {
+                        if self.st.ping != Some(steady) {
+                            self.ping_shown_at = now;
+                        }
+                        self.st.ping = Some(steady);
                         self.request_frame();
                     }
                 }
@@ -2629,7 +2650,9 @@ impl App {
         if let Some(before) = media_before {
             self.after_media_change(before, now);
         }
-        self.request_frame();
+        if !draws_itself {
+            self.request_frame();
+        }
     }
 
     /// (player, track, playing) of the current media session.

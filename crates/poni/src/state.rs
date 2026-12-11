@@ -750,11 +750,22 @@ impl AppState {
         })
     }
 
-    /// Whether a new echo should change the number on the closed island.
-    /// Round trips wobble by a few ms every second, and each new number is
-    /// a frame (the UI thread, the GPU and DWM): it moves when the echo is
-    /// lost or comes back, changes colour, or is off by 5 ms and a tenth of
-    /// the number shown. The graph under it still gets every echo.
+    /// The number the closed island would show for the last echoes: the
+    /// median of the last 5 that came back (one slow echo on Wi-Fi doesn't
+    /// paint it red), or lost while the last one is.
+    pub fn ping_steady(history: &std::collections::VecDeque<Option<u32>>) -> Option<u32> {
+        if let Some(None) = history.back() {
+            return None;
+        }
+        let mut last: Vec<u32> = history.iter().rev().flatten().take(5).copied().collect();
+        last.sort_unstable();
+        last.get(last.len() / 2).copied()
+    }
+
+    /// Whether the number on the closed island should change to `rtt`.
+    /// Each new number is a frame (the UI thread, the GPU and DWM): it
+    /// moves when it changes colour or is off by 5 ms and a tenth of the
+    /// number shown, or when echoes are lost or come back.
     pub fn ping_moves(shown: Option<Option<u32>>, rtt: Option<u32>) -> bool {
         let band = |ms: u32| if ms < 60 { 0 } else if ms < 150 { 1 } else { 2 };
         match (shown, rtt) {
@@ -960,6 +971,21 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_steady_ping_is_the_median_of_the_last_echoes() {
+        use super::AppState;
+        let h = |v: &[Option<u32>]| v.iter().copied().collect::<std::collections::VecDeque<_>>();
+        assert_eq!(AppState::ping_steady(&h(&[])), None);
+        assert_eq!(AppState::ping_steady(&h(&[Some(20)])), Some(20));
+        // One slow echo among quick ones doesn't show.
+        assert_eq!(AppState::ping_steady(&h(&[Some(18), Some(20), Some(209), Some(21), Some(22)])), Some(21));
+        // Only the last five count.
+        assert_eq!(AppState::ping_steady(&h(&[Some(300), Some(300), Some(300), Some(20), Some(21), Some(22), Some(23), Some(24)])), Some(22));
+        // A lost echo shows as lost; the next one back shows a number again.
+        assert_eq!(AppState::ping_steady(&h(&[Some(20), None])), None);
+        assert_eq!(AppState::ping_steady(&h(&[Some(20), None, Some(30)])), Some(30));
+    }
+
     #[test]
     fn the_ping_moves_only_when_it_changes_enough() {
         use super::AppState;
