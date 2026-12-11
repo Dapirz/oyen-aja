@@ -2528,6 +2528,10 @@ impl App {
                 if p.on_ac != old.on_ac || p.saver != old.saver {
                     pinfo!("power: now {}", power_note(&p));
                 }
+                if p.saver != old.saver {
+                    self.sync_ping();
+                    self.sync_net_speed();
+                }
                 if self.st.settings.hud_power && p.has_battery {
                     if p.on_ac != old.on_ac {
                         self.st.show_hud(HudKind::Charging { percent: p.percent, plugged: p.on_ac }, 2.2);
@@ -2852,6 +2856,9 @@ impl App {
         let hide = self.fullscreen_hides();
         if hide != self.fullscreen_hidden {
             self.fullscreen_hidden = hide;
+            // Ping and Net speed rest while the island is hidden.
+            self.sync_ping();
+            self.sync_net_speed();
             // Hidden with no pop-ups over it: the volume keys go to Windows, whose flyout shows.
             services::keys::set_passing(hide && !self.st.settings.hud_over_fullscreen);
             unsafe {
@@ -3491,10 +3498,11 @@ impl App {
     /// stretch ends while nobody's there, and the minute's look rests; back,
     /// a stretch starts for what's in front.
     /// The Ping add-on pings while it's on and someone can see the island
-    /// (not while the session is locked or the display is off); otherwise
+    /// (not while the session is locked, the display is off or a full-screen
+    /// app hides the island) and battery saver is off; otherwise
     /// its thread goes, and the island shows no time until the next echo.
     fn sync_ping(&mut self) {
-        let want = self.st.ping_on() && !self.locked && !self.display_off && self.selftest.is_none();
+        let want = self.st.ping_on() && self.network_addons_run();
         if want && self.pinger.is_none() {
             match services::ping::Pinger::start(self.sink.clone()) {
                 Ok(p) => {
@@ -3511,10 +3519,17 @@ impl App {
         }
     }
 
+    /// What Ping and Net speed need besides being switched on: someone can
+    /// see the island (the session isn't locked, the display is on, no
+    /// full-screen app has hidden it) and battery saver is off.
+    fn network_addons_run(&self) -> bool {
+        !self.locked && !self.display_off && !self.fullscreen_hidden && !self.st.power.saver && self.selftest.is_none()
+    }
+
     /// The Net speed add-on's thread runs while it's on and someone can
     /// see the island, as the ping's does.
     fn sync_net_speed(&mut self) {
-        let want = self.st.net_speed_on() && !self.locked && !self.display_off && self.selftest.is_none();
+        let want = self.st.net_speed_on() && self.network_addons_run();
         if want && self.net_meter.is_none() {
             match services::netspeed::NetMeter::start(self.sink.clone()) {
                 Ok(m) => {
