@@ -284,18 +284,34 @@ fn ensure(shared: &Shared, client: &Client, sink: &EventSink, dir: &Path, addon:
         if !wants {
             return Have::Unknown;
         }
-        let url = addon.url(file);
         let base = done;
-        let progress_sink = sink.clone();
-        let mut last = Instant::now();
         let id = addon.id;
         let started = Instant::now();
-        let got = client.get_bytes(&url, file_timeout(file.size), file.size + 64 * 1024, move |n| {
-            if last.elapsed() >= PROGRESS_EVERY {
-                last = Instant::now();
-                progress_sink.send(AppEvent::Addon { id, status: Status::Downloading { done: base + n.min(file.size), total } });
+        // This fork's copy first; the next address only when that one can't
+        // give the file (missing, refused, broken or different bytes). What
+        // the last one answered decides what happens next.
+        let urls = addon.urls(file);
+        let mut got = None;
+        for (i, url) in urls.iter().enumerate() {
+            let progress_sink = sink.clone();
+            let mut last = Instant::now();
+            let answer = client.get_bytes(url, file_timeout(file.size), file.size + 64 * 1024, move |n| {
+                if last.elapsed() >= PROGRESS_EVERY {
+                    last = Instant::now();
+                    progress_sink.send(AppEvent::Addon { id, status: Status::Downloading { done: base + n.min(file.size), total } });
+                }
+            });
+            if i + 1 == urls.len() || matches!(&answer, Ok((200, bytes)) if file.matches(bytes)) {
+                got = Some(answer);
+                break;
             }
-        });
+            crate::pinfo!("add-ons: {}: {} not from {url} ({}); trying the next copy", addon.id, file.name, answered(&answer));
+        }
+        let Some(got) = got else {
+            crate::pwarn!("add-ons: {}: {} has nowhere to come from", addon.id, file.name);
+            sink.send(AppEvent::Addon { id: addon.id, status: Status::Failed });
+            return Have::Failed;
+        };
         match got {
             Ok((200, bytes)) if file.matches(&bytes) => {
                 let path = folder.join(file.name);
@@ -343,6 +359,14 @@ fn ensure(shared: &Shared, client: &Client, sink: &EventSink, dir: &Path, addon:
     crate::pinfo!("add-ons: {}: ready", addon.id);
     sink.send(AppEvent::Addon { id: addon.id, status: Status::Ready });
     Have::Complete
+}
+
+/// What an address answered, for the log: "HTTP 404, 9 bytes" or the error.
+fn answered(answer: &Result<(u16, Vec<u8>), FetchError>) -> String {
+    match answer {
+        Ok((status, bytes)) => format!("HTTP {status}, {} bytes", bytes.len()),
+        Err(e) => e.to_string(),
+    }
 }
 
 fn wait_retry(sink: &EventSink, addon: &Addon, backoff: Duration, why: &str) -> Have {
@@ -393,14 +417,25 @@ pub fn fetch_for_selftest(addon: &'static Addon, dir: &Path) -> (bool, String) {
         return (false, format!("could not make {}: {e}", folder.display()));
     }
     for file in addon.files.iter().filter(|f| f.pinned()) {
-        match client.get_bytes(&addon.url(file), file_timeout(file.size), file.size + 64 * 1024, |_| {}) {
-            Ok((200, bytes)) if file.matches(&bytes) => {
-                if let Err(e) = fs::write(folder.join(file.name), &bytes) {
-                    return (false, format!("{}: could not save ({e})", file.name));
+        // Every address in turn, as the real download; the report names
+        // each one that couldn't give the file.
+        let mut missed = Vec::new();
+        let mut saved = false;
+        for url in addon.urls(file) {
+            match client.get_bytes(&url, file_timeout(file.size), file.size + 64 * 1024, |_| {}) {
+                Ok((200, bytes)) if file.matches(&bytes) => {
+                    if let Err(e) = fs::write(folder.join(file.name), &bytes) {
+                        return (false, format!("{}: could not save ({e})", file.name));
+                    }
+                    saved = true;
+                    break;
                 }
+                Ok((status, bytes)) => missed.push(format!("{url}: HTTP {status}, {} bytes, not the expected file", bytes.len())),
+                Err(e) => missed.push(format!("{url}: {e}")),
             }
-            Ok((status, bytes)) => return (false, format!("{}: HTTP {status}, {} bytes, not the expected file", file.name, bytes.len())),
-            Err(e) => return (false, format!("{}: {e}", file.name)),
+        }
+        if !saved {
+            return (false, format!("{}: {}", file.name, missed.join("; ")));
         }
     }
     let unpinned: Vec<&str> = addon.files.iter().filter(|f| !f.pinned()).map(|f| f.name).collect();

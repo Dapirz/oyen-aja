@@ -1,6 +1,7 @@
 //! Places outside Indonesia: GeoNames' cities of 15,000 people or more with
 //! their time zones, looked up online one small file at a time
-//! (`site/places/1/` in the repo, https://studio.oyenza.com/places/1/ live;
+//! (`site/places/1/` in the repo, read from GitHub, or from
+//! https://studio.oyenza.com/places/1/ when GitHub can't answer;
 //! tools/make_world_places.py builds them and describes the format).
 //!
 //! The app never holds the whole list. While the place picker is open it
@@ -14,9 +15,11 @@ use super::{distance_km, Clock, Method, Place};
 
 /// Ids of places from this list: "w:" and the point as the file writes it.
 pub const ID_PREFIX: &str = "w:";
-/// Where the files are (the website, `site/places/1/`). A new format goes
-/// in a new folder, so copies that read this one keep working.
-pub const BASE_URL: &str = "https://studio.oyenza.com/places/1/";
+/// Where the files are, in the order they're tried: this fork's
+/// `site/places/1/` as GitHub serves it, then Oyenza Studio's website it
+/// came from (the same files). A new format goes in a new folder, so copies
+/// that read this one keep working.
+pub const BASE_URLS: [&str; 2] = ["https://raw.githubusercontent.com/Dapirz/oyen-aja/main/site/places/1/", "https://studio.oyenza.com/places/1/"];
 /// The squares of the `near/` files, in degrees.
 const SQUARE_DEG: f64 = 5.0;
 
@@ -50,9 +53,9 @@ pub fn files_near(lat: f64, lng: f64, km: f64) -> Vec<String> {
     out
 }
 
-/// A file's address ("ed" or "near/55_-5").
-pub fn url(file: &str) -> String {
-    format!("{BASE_URL}{file}.txt")
+/// A file's addresses ("ed" or "near/55_-5"), in the order to try.
+pub fn urls(file: &str) -> [String; 2] {
+    BASE_URLS.map(|base| format!("{base}{file}.txt"))
 }
 
 pub struct World {

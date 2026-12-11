@@ -37,11 +37,19 @@ pub fn fetch(file: String, sink: EventSink) {
 fn get(file: &str) -> Result<World, String> {
     let _com = MtaGuard::new();
     let client = Client::new(USER_AGENT).map_err(|e| e.to_string())?;
-    let resp = client.get(&world::url(file), TIMEOUT).map_err(|e| e.to_string())?;
-    match resp.status {
-        200 => World::parse(resp.body),
-        // No file: no city has a name starting so, or none is in that square.
-        404 => Ok(World::empty()),
-        s => Err(format!("HTTP {s}")),
+    // This fork's copy first; Oyenza's website only when that one can't
+    // answer. Both hold the same files, so the first "no such file" stands.
+    let mut failed = Vec::new();
+    for url in world::urls(file) {
+        match client.get(&url, TIMEOUT) {
+            Ok(resp) => match resp.status {
+                200 => return World::parse(resp.body),
+                // No file: no city has a name starting so, or none is in that square.
+                404 => return Ok(World::empty()),
+                s => failed.push(format!("HTTP {s}")),
+            },
+            Err(e) => failed.push(e.to_string()),
+        }
     }
+    Err(failed.join(", then "))
 }

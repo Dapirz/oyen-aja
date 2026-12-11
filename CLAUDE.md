@@ -105,9 +105,9 @@ Sudah dihapus (selesai 22 Nov 2026, satu commit per fitur di `main`, `git log 17
 - Ukuran poni.exe: 9,55 MB (sebelum Stocks) → 6,61 MB.
 - Kalau butuh kode yang sudah dihapus, ambil dari commit sebelum penghapusannya, contoh `git show 0800e50^:crates/poni/src/pages/health.rs` (Health dihapus di `0800e50`).
 
-Sisa brand Oyenza/Oyen di app sudah dibersihkan (`2e062b5`): tema Oyen, `oyen::app_icon` diganti ikon Hihu (`logo.rs`), `docs/brand`, `res/poni.ico`, User-Agent, README dan PRIVACY. Tools rilis, website, CI, installer dan aset brand Oyenza juga sudah dihapus (23 Nov 2026); yang tersisa: `site/places` (data kota dunia, dipakai tes sholat), `server/` (kode drop.oyenza.com), komentar kode yang menyebut asal kode, dan ARCHITECTURE.md.
+Sisa brand Oyenza/Oyen di app sudah dibersihkan (`2e062b5`): tema Oyen, `oyen::app_icon` diganti ikon Hihu (`logo.rs`), `docs/brand`, `res/poni.ico`, User-Agent, README dan PRIVACY. Tools rilis, website, CI, installer dan aset brand Oyenza juga sudah dihapus (23 Nov 2026); yang tersisa: `site/places` (data kota dunia, dipakai tes sholat dan dibaca app dari GitHub, lihat di bawah), `server/` (kode drop.oyenza.com), komentar kode yang menyebut asal kode, dan ARCHITECTURE.md.
 
-Fork ini masih memakai server Oyenza: `drop.oyenza.com` (pairing HP), `studio.oyenza.com/places` (kota sholat di luar Indonesia), release GitHub `lucacadalora/oyenza-studio` (file add-on), `quran.oyenza.com` (link).
+Fork ini masih memakai server Oyenza: `drop.oyenza.com` (pairing HP), `quran.oyenza.com` (link). Sejak 11 Des 2026 file add-on diambil dulu dari release fork ini sendiri (`addon-sholat-3`, `addon-ja-1` di `Dapirz/oyen-aja`, salinan byte-sama), dan kota sholat di luar Indonesia dari `raw.githubusercontent.com/Dapirz/oyen-aja/main/site/places/1/`; Oyenza (`lucacadalora/oyenza-studio`, `studio.oyenza.com/places`) hanya cadangan (`poni_core::addons::RELEASES`, `world::BASE_URLS`). Jadi repo harus tetap publik, `site/places/1` jangan dipindah, dan add-on dengan `tag` baru perlu release baru di fork ini dengan file yang sama.
 
 Identitas sendiri sudah selesai (`1790ee2`): nama app Hihu Island, ikon, folder data, mutex, kelas window, Run value dan uninstall key baru.
 

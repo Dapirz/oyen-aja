@@ -512,7 +512,13 @@ fn a_location_reads_the_squares_around_it() {
     // Across 180 degrees: Fiji's squares on both sides.
     let fiji = world::files_near(-17.8, 179.9, 100.0);
     assert!(fiji.contains(&"near/-20_175".to_string()) && fiji.contains(&"near/-20_-180".to_string()), "{fiji:?}");
-    assert_eq!(world::url("near/55_-5"), "https://studio.oyenza.com/places/1/near/55_-5.txt");
+    assert_eq!(
+        world::urls("near/55_-5"),
+        [
+            "https://raw.githubusercontent.com/Dapirz/oyen-aja/main/site/places/1/near/55_-5.txt",
+            "https://studio.oyenza.com/places/1/near/55_-5.txt"
+        ]
+    );
 }
 
 #[test]

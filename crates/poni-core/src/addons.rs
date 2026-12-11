@@ -12,8 +12,11 @@ use crate::phonedrop::fmt_bytes;
 use crate::settings::Settings;
 use crate::sha256;
 
-/// Where the files live: `<RELEASES>/<tag>/<name>`.
-pub const RELEASES: &str = "https://github.com/lucacadalora/oyenza-studio/releases/download";
+/// Where the files live, `<release>/<tag>/<name>`, in the order they're
+/// tried: this fork's own copies first, then Oyenza Studio's releases they
+/// were copied from (the same bytes; each file's size and SHA-256 are
+/// checked whichever one gives it).
+pub const RELEASES: [&str; 2] = ["https://github.com/Dapirz/oyen-aja/releases/download", "https://github.com/lucacadalora/oyenza-studio/releases/download"];
 
 /// One file an add-on downloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,10 +90,12 @@ impl Addon {
         self.files.iter().map(|f| f.size).sum()
     }
 
-    pub fn url(&self, file: &AddonFile) -> String {
+    /// Where `file` downloads from, in the order to try: its own address
+    /// when it has one, else each of [`RELEASES`].
+    pub fn urls(&self, file: &AddonFile) -> Vec<String> {
         match file.url {
-            Some(url) => url.to_string(),
-            None => format!("{RELEASES}/{}/{}", self.tag, file.name),
+            Some(url) => vec![url.to_string()],
+            None => RELEASES.iter().map(|r| format!("{r}/{}/{}", self.tag, file.name)).collect(),
         }
     }
 
@@ -434,7 +439,13 @@ mod tests {
             assert!(f.matches(bytes), "{name}: size {} sha256 {}", bytes.len(), sha256::hex(&sha256::sha256(bytes)));
         }
         let ja = Addon::find("ja").unwrap();
-        assert_eq!(ja.url(&ja.files[0]), "https://github.com/lucacadalora/oyenza-studio/releases/download/addon-ja-1/ja-readings.dic.zst");
+        assert_eq!(
+            ja.urls(&ja.files[0]),
+            [
+                "https://github.com/Dapirz/oyen-aja/releases/download/addon-ja-1/ja-readings.dic.zst",
+                "https://github.com/lucacadalora/oyenza-studio/releases/download/addon-ja-1/ja-readings.dic.zst"
+            ]
+        );
         assert_eq!(Status::Off.line(ja, false), ja.blurb);
         assert_eq!(Status::Ready.line(ja, false), "On · 3.8 MB on this PC");
         // The Mac app has no Windows reason to give, and says Mac.
@@ -458,7 +469,16 @@ mod tests {
     #[test]
     fn files_come_from_the_release() {
         let a = Addon::find("sholat").unwrap();
-        assert_eq!(a.url(&a.files[1]), "https://github.com/lucacadalora/oyenza-studio/releases/download/addon-sholat-3/adzan.m4a");
+        assert_eq!(
+            a.urls(&a.files[1]),
+            [
+                "https://github.com/Dapirz/oyen-aja/releases/download/addon-sholat-3/adzan.m4a",
+                "https://github.com/lucacadalora/oyenza-studio/releases/download/addon-sholat-3/adzan.m4a"
+            ]
+        );
+        // A file with its own address comes only from there.
+        let own = AddonFile { name: "tool.exe", size: 1, sha256: "", url: Some("https://example.com/tool.exe") };
+        assert_eq!(a.urls(&own), ["https://example.com/tool.exe"]);
         assert_eq!(a.size(), 959_353);
         assert!(Addon::find("nope").is_none());
     }
