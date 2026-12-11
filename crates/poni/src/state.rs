@@ -416,10 +416,6 @@ pub struct PageUiState {
     /// mono time) for its "Copied" flash.
     pub clip_scroll: f32,
     pub clip_flash: Option<(usize, f64)>,
-    /// The Eyes look on a MacBook's notch: the pointer the eyes follow and
-    /// the side of the camera they peek out from (`mac/notch.rs`).
-    #[cfg(target_os = "macos")]
-    pub peek: poni_core::peek::Peek,
 }
 
 /// Where finding the PC's place stands.

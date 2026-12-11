@@ -84,19 +84,6 @@ const READING_BOX: f32 = 16.0;
 /// The reading is this opaque, as under the Music page's lines.
 const READING_ALPHA: f32 = 0.78;
 
-/// The synced line being sung now and when it started (mono seconds), when
-/// the song has synced lyrics and a line is current. The start is the app
-/// clock's (`st.now`) and stays put for as long as the line is current.
-/// (A MacBook's notch asks, to hang the singing pill below the camera.)
-#[cfg(target_os = "macos")]
-pub fn current(st: &AppState) -> Option<(String, f64)> {
-    with_state(|s| {
-        let p = s.follow.update(st)?;
-        Some((line_text(st, p.line?)?.to_string(), p.started))
-    })
-    .flatten()
-}
-
 /// Draw the current line centred in `area`, its reading under it when it
 /// has one, cross-fading when it changes. Returns how wide the line is (or
 /// its reading, the wider of the two) for the pill's width; `None` = no line

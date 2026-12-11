@@ -62,7 +62,7 @@ The crates keep Oyenza's `poni` names; the exe is `hihu.exe`. Close Hihu Island 
 |---|---|
 | `crates/poni-core` | Logic with no Windows in it (springs, lyrics, Pomodoro, tasks, settings…), Phone drop's small web server and paired phone drop. Unit-tested on any OS. |
 | `crates/studio-diorama` | The Diorama theme's picture, in plain Rust with no dependencies. |
-| `crates/poni` | The app: Win32, Direct2D and WinRT through [windows-rs](https://github.com/microsoft/windows-rs). The Mac code in `src/mac/` comes from Oyenza and isn't kept up in this fork. |
+| `crates/poni` | The app: Win32, Direct2D and WinRT through [windows-rs](https://github.com/microsoft/windows-rs). |
 
 `hihu.exe --selftest <dir>` runs a scripted tour of every state with fake data, writes a screenshot of each, and a `report.json` with layout and timing checks. [ARCHITECTURE.md](ARCHITECTURE.md) explains how the pieces fit (it still describes Oyenza Studio).
 

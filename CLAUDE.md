@@ -125,7 +125,7 @@ Tidak dibuat: radio.
 - Jangan hapus LICENSE, THIRD-PARTY-NOTICES.txt atau credit pembuat asli (MIT).
 - Jangan pakai nama, ikon atau aset Poni, ReyLand, Nusa, maupun brand Oyenza/Oyen (lihat README bagian License).
 - Tes setiap perubahan: click-through di sekitar notch, animasi hover mulus, kontrol media SMTC.
-- Kode Mac (`crates/poni/src/mac/`) tidak dirawat: Hihu hanya untuk Windows, dan Mac tidak ikut di-build.
+- Kode Mac dihapus pada 11 Des 2026: Hihu hanya untuk Windows.
 
 ## Cara kerja yang sudah dipakai
 
