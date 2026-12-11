@@ -20,7 +20,7 @@
 
 use crate::events::{AppEvent, EventSink};
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, Result, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_EVENT, WAIT_OBJECT_0};
@@ -44,21 +44,42 @@ pub enum Device {
     Microphone,
 }
 
-/// The watcher; dropping it ends its thread.
+/// The stop event. The watcher and its thread each hold it, and it closes
+/// when the last of them lets go, so the handle is valid for as long as
+/// either can still use it (the thread may end by itself on an error while
+/// the watcher is still around, and the watcher may be dropped while the
+/// thread still waits on it).
+struct StopEvent(isize);
+
+impl StopEvent {
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.0 as *mut _)
+    }
+}
+
+impl Drop for StopEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.handle());
+        }
+    }
+}
+
+/// The watcher; dropping it tells its thread to end.
 pub struct Camera {
-    stop: isize,
-    thread: Option<std::thread::JoinHandle<()>>,
+    stop: Arc<StopEvent>,
 }
 
 impl Camera {
     pub fn start(sink: EventSink, device: Device) -> Option<Camera> {
         let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
-        let stop_raw = stop.0 as isize;
+        let stop = Arc::new(StopEvent(stop.0 as isize));
         let name = if device == Device::Camera { "poni-camera" } else { "poni-mic" };
-        let thread = std::thread::Builder::new()
+        let theirs = stop.clone();
+        std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                let stop = HANDLE(stop_raw as *mut _);
+                let stop = theirs.handle();
                 let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 if hr.is_err() {
                     crate::pwarn!("camera: no COM for the {device:?} watcher ({hr:?})");
@@ -73,23 +94,27 @@ impl Camera {
                     crate::pwarn!("camera: can't watch the {device:?} ({e})");
                 }
                 unsafe { CoUninitialize() };
+                drop(theirs);
             })
             .ok()?;
-        Some(Camera { stop: stop_raw, thread: Some(thread) })
+        Some(Camera { stop })
     }
 }
 
 impl Drop for Camera {
     fn drop(&mut self) {
-        let stop = HANDLE(self.stop as *mut _);
+        // Only says stop; never waits for the thread. Media Foundation's
+        // `Stop` or a callback can take a while, and this runs on the UI
+        // thread (as with the Ping and Net speed workers, which are not
+        // joined either). Each watcher has its own events, so one started
+        // right after (the setting switched off and on) doesn't share
+        // anything with the old one. Media Foundation counts MFStartup and
+        // MFShutdown per process, so the old thread's MFShutdown pairing
+        // with its own MFStartup is right even when a new thread has
+        // started in between. At process exit a thread still finishing is
+        // simply ended with the process.
         unsafe {
-            let _ = SetEvent(stop);
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-        unsafe {
-            let _ = CloseHandle(stop);
+            let _ = SetEvent(self.stop.handle());
         }
     }
 }
