@@ -109,6 +109,8 @@ pub enum Command {
     PickMic,
     /// Settings > Island > Lock in these apps: the menu of apps.
     PickLockApps,
+    /// Settings > Island > Lock with: the menu of key combinations.
+    PickLockKey,
     /// Settings > Tabs: the Opens on menu.
     PickStartPage,
     /// Settings > About > Backup: write one, or put the newest one back.

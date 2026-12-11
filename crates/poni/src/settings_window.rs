@@ -350,6 +350,7 @@ pub enum Key {
     HudMic,
     HudCamera,
     LockShortcut,
+    LockKey,
     AutoLockFullscreen,
     AutoLockApps,
     PrivacyDot,
@@ -563,7 +564,10 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             }
             shows.push(item(Key::Position, "Position", Some("Across the top edge; 50 % is the middle"), Ctl::Stepper(position_text(s.island_x))));
             shows.push(switch(Key::LockPosition, "Lock position", Some("Dragging the island doesn't move it"), s.lock_position));
-            shows.push(switch(Key::LockShortcut, "Lock with Ctrl+Alt+I", Some("Locked, it doesn't open and clicks go through it; again to unlock"), s.lock_shortcut));
+            shows.push(switch(Key::LockShortcut, &format!("Lock with {}", s.lock_key.label()), Some("Locked, it doesn't open and clicks go through it; again to unlock"), s.lock_shortcut));
+            if s.lock_shortcut {
+                shows.push(item(Key::LockKey, "Lock shortcut", Some("Other apps don't get this combination while it's on"), Ctl::Menu(s.lock_key.label().to_string())));
+            }
             shows.push(switch(Key::AutoLockFullscreen, "Lock in full-screen apps", Some("Locks by itself while a game or a video fills the screen"), s.auto_lock_fullscreen));
             shows.push(item(Key::AutoLockApps, "Lock in these apps", Some("While one is in front, even in a window; open the game first to pick it"), Ctl::Menu(lock_apps_label(s))));
             shows.push(item(Key::Fullscreen, "In full-screen apps", Some("Games and videos that fill the screen"), Ctl::Choice(names(&FULLSCREEN), chosen(&FULLSCREEN, s.hide_in_fullscreen))));
@@ -896,6 +900,10 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::AutoLockFullscreen => s.auto_lock_fullscreen = !s.auto_lock_fullscreen,
         Key::AutoLockApps => {
             st.cmd(Command::PickLockApps);
+            return;
+        }
+        Key::LockKey => {
+            st.cmd(Command::PickLockKey);
             return;
         }
         Key::SmokeOpacity => match act {
@@ -2383,6 +2391,7 @@ mod tests {
                     Key::NotifyAccess => assert!(st.cmds.iter().any(|c| matches!(c, Command::Notify(_)))),
                     Key::NotesMic => assert!(st.cmds.contains(&Command::PickMic)),
                     Key::AutoLockApps => assert!(st.cmds.contains(&Command::PickLockApps)),
+                    Key::LockKey => assert!(st.cmds.contains(&Command::PickLockKey)),
                     Key::StartPage => assert!(st.cmds.contains(&Command::PickStartPage)),
                     Key::BackupExport => assert!(st.cmds.contains(&Command::BackupExport)),
                     Key::BackupImport => assert!(st.cmds.is_empty(), "the first press only asks"),
@@ -2460,6 +2469,9 @@ mod tests {
         // A section's name with no row of its own matching: the whole section.
         let found = search(&st, "general");
         assert!(found.iter().any(|b| matches!(b, Block::Group(Some("General"), items) if items.len() > 1)));
+        // The lock shortcut's menu shows while its switch is on, found by "shortcut".
+        let found = search(&st, "shortcut");
+        assert!(found.iter().any(|b| matches!(b, Block::Group(_, items) if items.iter().any(|i| i.key == Key::LockKey))));
         assert_eq!(search(&st, "zzzz"), vec![Block::Note("No setting matches.")]);
     }
 

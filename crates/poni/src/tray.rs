@@ -75,12 +75,12 @@ fn item(label: &str, cmd: MenuCmd, checked: bool) -> MenuItem {
 
 /// The tray's menu: short, as everything else is in Settings.
 pub fn menu_items(s: &Settings, pinned: bool, locked: bool) -> Vec<MenuItem> {
-    let lock = if s.lock_shortcut { "Lock island\tCtrl+Alt+I" } else { "Lock island" };
+    let lock = if s.lock_shortcut { format!("Lock island\t{}", s.lock_key.label()) } else { "Lock island".to_string() };
     vec![
         item("Settings\u{2026}", MenuCmd::ShowSettings, false),
         MenuItem::Separator,
         item("Keep island open", MenuCmd::TogglePinned, pinned),
-        item(lock, MenuCmd::ToggleLock, locked),
+        item(&lock, MenuCmd::ToggleLock, locked),
         item("Start with Windows", MenuCmd::ToggleAutostart, crate::autostart::is_enabled()),
         MenuItem::Separator,
         item(&format!("Quit {}", crate::version::APP_NAME), MenuCmd::Quit, false),

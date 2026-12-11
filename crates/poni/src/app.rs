@@ -31,7 +31,7 @@ use poni_core::pairdrop::{MeetEvent, PeerEvent};
 use poni_core::phonedrop::{Event as PhoneEvent, QrMatrix};
 use poni_core::prayer::{Due, PlaceList, Prayer, PrayerMoment};
 use poni_core::settings::{IdleStyle, PrayerSound, Settings, Theme};
-use poni_core::settings::MonitorChoice;
+use poni_core::settings::{LockKey, MonitorChoice};
 use poni_core::store::{load_json, save_json_atomic, LoadOutcome, Store};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -524,8 +524,8 @@ pub struct App {
     /// full-screen app, a picked app); it locks again once that app leaves
     /// the front and comes back.
     auto_unlocked: bool,
-    /// Ctrl+Alt+I is registered.
-    lock_hotkey: bool,
+    /// The combination registered for the lock shortcut, if any.
+    lock_hotkey: Option<LockKey>,
     /// Who uses the microphone, watched while the privacy dot is on.
     mic_watch: Option<services::camera::Camera>,
     /// Looks left for a language switch after its keys.
@@ -793,7 +793,7 @@ impl App {
             island_locked: false,
             front_locks: false,
             auto_unlocked: false,
-            lock_hotkey: false,
+            lock_hotkey: None,
             language_looks: 0,
             osd_looks: 0,
             agenda_done: 0,
@@ -886,11 +886,10 @@ impl App {
         self.save_screentime(false);
         self.settings_win = None;
         self.set_script_hotkey(false);
-        if self.lock_hotkey {
+        if self.lock_hotkey.take().is_some() {
             unsafe {
                 let _ = UnregisterHotKey(self.helper, HOTKEY_LOCK);
             }
-            self.lock_hotkey = false;
         }
         self.glass.stop(self.hwnd, &mut self.gfx);
         if let Some(p) = self.phone.take() {
@@ -2200,7 +2199,7 @@ impl App {
         if (before.hud_volume_keys, before.hud_locks, before.hud_language, before.hud_camera, before.privacy_dot) != (s.hud_volume_keys, s.hud_locks, s.hud_language, s.hud_camera, s.privacy_dot) && self.selftest.is_none() {
             self.sync_keys();
         }
-        if before.lock_shortcut != self.st.settings.lock_shortcut && self.selftest.is_none() {
+        if (before.lock_shortcut, before.lock_key) != (self.st.settings.lock_shortcut, self.st.settings.lock_key) && self.selftest.is_none() {
             self.sync_lock_hotkey();
         }
         // The island's own lock: a full-screen app in front, or a picked app.
@@ -2823,21 +2822,25 @@ impl App {
         }
     }
 
-    /// Ctrl+Alt+I is Hihu's while Settings > Island says so.
+    /// The lock combination is Hihu's while Settings > Island says so.
     fn sync_lock_hotkey(&mut self) {
-        let on = self.st.settings.lock_shortcut;
-        if on == self.lock_hotkey {
+        let want = self.st.settings.lock_shortcut.then_some(self.st.settings.lock_key);
+        if want == self.lock_hotkey {
             return;
         }
         unsafe {
-            if on {
-                match RegisterHotKey(self.helper, HOTKEY_LOCK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'I')) {
-                    Ok(()) => self.lock_hotkey = true,
-                    Err(e) => pwarn!("lock: Ctrl+Alt+I is taken ({e})"),
-                }
-            } else {
+            if self.lock_hotkey.take().is_some() {
                 let _ = UnregisterHotKey(self.helper, HOTKEY_LOCK);
-                self.lock_hotkey = false;
+            }
+            if let Some(k) = want {
+                let mut mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+                if k.shift() {
+                    mods |= MOD_SHIFT;
+                }
+                match RegisterHotKey(self.helper, HOTKEY_LOCK, mods, k.vk()) {
+                    Ok(()) => self.lock_hotkey = Some(k),
+                    Err(e) => pwarn!("lock: {} is taken by another app ({e})", k.label()),
+                }
             }
         }
     }
@@ -3118,6 +3121,25 @@ impl App {
         if let Some(i) = tray::pick(owner, pt, &labels) {
             let before = self.st.settings.clone();
             self.st.settings.notes_mic = choices[i].0.clone();
+            self.settings_changed(&before);
+            self.save_settings();
+        }
+        if let Some(w) = self.settings_win.as_mut() {
+            w.view.dirty = true;
+        }
+    }
+
+    /// Settings > Island > Lock shortcut: the combinations to choose from.
+    fn pick_lock_key(&mut self) {
+        let Some(owner) = self.settings_win.as_ref().map(|w| w.hwnd) else { return };
+        let labels: Vec<(String, bool)> = LockKey::ALL.iter().map(|k| (k.label().to_string(), *k == self.st.settings.lock_key)).collect();
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        if let Some(i) = tray::pick(owner, pt, &labels) {
+            let before = self.st.settings.clone();
+            self.st.settings.lock_key = LockKey::ALL[i];
             self.settings_changed(&before);
             self.save_settings();
         }
@@ -4886,6 +4908,7 @@ impl App {
                 Command::Notes(c) => self.notes_cmd(c),
                 Command::PickMic => self.pick_mic(),
                 Command::PickLockApps => self.pick_lock_apps(),
+                Command::PickLockKey => self.pick_lock_key(),
                 Command::PickStartPage => self.pick_start_page(),
                 Command::BackupExport => self.backup_export(),
                 Command::BackupImport => self.backup_import(),

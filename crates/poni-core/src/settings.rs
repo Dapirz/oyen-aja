@@ -47,6 +47,50 @@ pub enum Theme {
     Diorama,
 }
 
+/// The keys that lock the island (Settings > Island). All hold Ctrl and Alt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LockKey {
+    #[serde(rename = "ctrl_alt_shift_i")]
+    CtrlAltShiftI,
+    #[serde(rename = "ctrl_alt_shift_l")]
+    CtrlAltShiftL,
+    #[serde(rename = "ctrl_alt_f12")]
+    CtrlAltF12,
+    /// Ctrl+Alt+I, and what a value this version doesn't know reads as
+    /// (`other` has to be the last variant).
+    #[default]
+    #[serde(other, rename = "ctrl_alt_i")]
+    CtrlAltI,
+}
+
+impl LockKey {
+    pub const ALL: [LockKey; 4] = [LockKey::CtrlAltI, LockKey::CtrlAltShiftI, LockKey::CtrlAltShiftL, LockKey::CtrlAltF12];
+
+    /// As written on screen.
+    pub fn label(self) -> &'static str {
+        match self {
+            LockKey::CtrlAltI => "Ctrl+Alt+I",
+            LockKey::CtrlAltShiftI => "Ctrl+Alt+Shift+I",
+            LockKey::CtrlAltShiftL => "Ctrl+Alt+Shift+L",
+            LockKey::CtrlAltF12 => "Ctrl+Alt+F12",
+        }
+    }
+
+    /// Whether Shift is held with Ctrl and Alt.
+    pub fn shift(self) -> bool {
+        matches!(self, LockKey::CtrlAltShiftI | LockKey::CtrlAltShiftL)
+    }
+
+    /// The Windows virtual-key code of the last key.
+    pub fn vk(self) -> u32 {
+        match self {
+            LockKey::CtrlAltI | LockKey::CtrlAltShiftI => 0x49,
+            LockKey::CtrlAltShiftL => 0x4C,
+            LockKey::CtrlAltF12 => 0x7B,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MonitorChoice {
@@ -108,6 +152,9 @@ pub struct Settings {
     /// Ctrl+Alt+I locks the island and unlocks it: locked, it doesn't open
     /// and every click goes through it (a game's clicks near the top edge).
     pub lock_shortcut: bool,
+    /// The combination that shortcut is (Ctrl+Alt+I unless picked).
+    #[serde(default)]
+    pub lock_key: LockKey,
     /// The island locks by itself while a full-screen app (a game, a
     /// video) is in front, and unlocks when it leaves.
     pub auto_lock_fullscreen: bool,
@@ -332,6 +379,7 @@ impl Default for Settings {
             island_x: None,
             lock_position: false,
             lock_shortcut: true,
+            lock_key: LockKey::default(),
             auto_lock_fullscreen: false,
             auto_lock_apps: Vec::new(),
             island_scale_pct: 100,
@@ -499,6 +547,21 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"idle_style":"eyes","water":{"goal_ml":1500}}"#).unwrap();
         assert_eq!(s.idle_style, IdleStyle::Eyes);
         assert_eq!(s.pomodoro.focus_min, 25);
+    }
+
+    #[test]
+    fn lock_key_defaults_round_trips_and_ignores_unknown() {
+        let old: Settings = serde_json::from_str(r#"{"lock_shortcut":true}"#).unwrap();
+        assert_eq!(old.lock_key, LockKey::CtrlAltI);
+        for k in LockKey::ALL {
+            let mut s = Settings::default();
+            s.lock_key = k;
+            let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert_eq!(back.lock_key, k);
+        }
+        let odd: Settings = serde_json::from_str(r#"{"lock_key":"ctrl_win_q"}"#).unwrap();
+        assert_eq!(odd.lock_key, LockKey::CtrlAltI);
+        assert_eq!(LockKey::CtrlAltF12.label(), "Ctrl+Alt+F12");
     }
 
     #[test]
