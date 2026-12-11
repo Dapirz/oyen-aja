@@ -750,6 +750,23 @@ impl AppState {
         })
     }
 
+    /// Whether a new echo should change the number on the closed island.
+    /// Round trips wobble by a few ms every second, and each new number is
+    /// a frame (the UI thread, the GPU and DWM): it moves when the echo is
+    /// lost or comes back, changes colour, or is off by 5 ms and a tenth of
+    /// the number shown. The graph under it still gets every echo.
+    pub fn ping_moves(shown: Option<Option<u32>>, rtt: Option<u32>) -> bool {
+        let band = |ms: u32| if ms < 60 { 0 } else if ms < 150 { 1 } else { 2 };
+        match (shown, rtt) {
+            (Some(Some(old)), Some(new)) => {
+                let off = old.abs_diff(new);
+                band(old) != band(new) || (off >= 5 && off * 10 >= old)
+            }
+            (Some(None), None) => false,
+            _ => true,
+        }
+    }
+
     /// The Net speed add-on is on.
     pub fn net_speed_on(&self) -> bool {
         self.addon(poni_core::addons::NET_SPEED.id) == AddonStatus::Ready
@@ -943,6 +960,24 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_ping_moves_only_when_it_changes_enough() {
+        use super::AppState;
+        assert!(AppState::ping_moves(None, Some(23)));
+        assert!(AppState::ping_moves(None, None));
+        assert!(!AppState::ping_moves(Some(Some(23)), Some(25)));
+        assert!(!AppState::ping_moves(Some(Some(23)), Some(19)));
+        assert!(AppState::ping_moves(Some(Some(23)), Some(28)));
+        assert!(!AppState::ping_moves(Some(Some(120)), Some(131)));
+        assert!(AppState::ping_moves(Some(Some(120)), Some(132)));
+        // A new colour moves it, however small the step.
+        assert!(AppState::ping_moves(Some(Some(58)), Some(61)));
+        assert!(AppState::ping_moves(Some(Some(148)), Some(151)));
+        assert!(AppState::ping_moves(Some(Some(23)), None));
+        assert!(AppState::ping_moves(Some(None), Some(23)));
+        assert!(!AppState::ping_moves(Some(None), None));
+    }
+
     use super::*;
 
     fn session(title: &str, artist: &str, len_s: f64, playing: bool) -> MediaSession {

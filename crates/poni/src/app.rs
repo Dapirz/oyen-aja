@@ -2387,8 +2387,9 @@ impl App {
                         h.pop_front();
                     }
                     h.push_back(rtt);
-                    // A frame when the number changed, or each echo while the graph shows.
-                    if self.st.ping != Some(rtt) || self.st.ui.ping_graph {
+                    // A frame when the number moved enough to show, or each
+                    // echo while the graph shows.
+                    if AppState::ping_moves(self.st.ping, rtt) || self.st.ui.ping_graph {
                         self.st.ping = Some(rtt);
                         self.request_frame();
                     }
