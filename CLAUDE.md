@@ -36,7 +36,7 @@ Repo ini fork pribadi dari `lucacadalora/oyenza-studio` (remote `upstream`). Tuj
 Per area. Semua add-on punya switch di halaman Add-ons; yang mati tidak jalan sama sekali (tab, section Settings, thread, timer).
 
 ### Island dan tema
-- Inti: hover atau klik membuka (Settings → Island → Opens on: Hover/Click, `open_on_click`), click-through di sekitarnya, tampilan saat diam (Clock/Eyes/Minimal/Hidden), Position dan Lock position, Size when closed (90/100/115 %), Make way for the pointer (menyusut jadi garis tipis di tepi atas; terbuka saat mouse didorong ke tepi atas), layar penuh Hide atau Stay on top, Show in screenshots, tray, Start with Windows.
+- Inti: hover atau klik membuka (Settings → Island → Opens on: Hover/Click, `open_on_click`), click-through di sekitarnya, tampilan saat diam (Clock/Eyes/Minimal/Hidden), Position dan Lock position, Size when closed (90/100/115 %), Make way for the pointer (menyusut jadi garis tipis di tepi atas; terbuka saat mouse didorong ke tepi atas; juga saat countdown sholat, kecuali pointer mendarat di tombol OK-nya), layar penuh Hide atau Stay on top, Show in screenshots, tray, Start with Windows.
 - Tema: Classic, Smoke (hitam semi transparan, Transparency 40/55/75 %), Glass, Pill, Diorama. Tema Oyen sudah dihapus.
 - Tab: Settings → Tabs mengurutkan semua tab (drag pegangan atau panah) dan menyalakannya; `tab_order` di settings.json, Add-ons selalu terakhir. Notifications tidak punya tab. Opens on (dropdown `Command::PickStartPage`): Last open tab (`remember_page`) atau satu tab (`start_page`).
 - Menu tray ringkas: Settings…, Keep island open, Lock island, Start with Windows, Quit.

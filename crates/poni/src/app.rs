@@ -2721,9 +2721,15 @@ impl App {
             && !self.drag_hover
             && !self.rests_hidden()
             && matches!(self.mode, Mode::Idle | Mode::Activity(_))
-            // The prayer countdown has its OK to press: it stays.
-            && self.mode != Mode::Activity(activities::Activity::Prayer)
+            // The prayer countdown makes way like any activity, except under
+            // a pointer landing on its OK: that stays to be pressed.
+            && !self.over_prayer_ok(p)
             && p.y > MAKE_WAY_EDGE
+    }
+
+    /// Whether `p` is on the prayer countdown's OK pill (as last drawn).
+    fn over_prayer_ok(&self, p: Point) -> bool {
+        self.mode == Mode::Activity(activities::Activity::Prayer) && self.hit_at(p).is_some_and(|h| h.id == wid(activities::PRAYER_OK_ID))
     }
 
     /// Step aside out of the pointer's way, and watch for it leaving.
