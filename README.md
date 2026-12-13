@@ -15,13 +15,13 @@ It is not Oyenza Studio and is not made by its authors. It doesn't use Oyenza's 
 - **Music.** Any player Windows' media controls know (SMTC), in one row or two (the time over the line being sung), synced lyrics from [LRCLIB](https://lrclib.net), Latin readings under lyrics in other scripts, and Apple Music lyrics with your own token. The island grows with a long line and shrinks with a short one.
 - **Today.** A month's calendar with Indonesia's national holidays and the countdown to the next ones, your own events (once or repeating) and tasks due on a day, with reminders on the island.
 - **Notifications** from every app (or the ones you pick) on the island, with the sender's picture, in place of Windows' own pop-ups; the latest ones behind a bell. Windows lets only an app with a package identity read them: see [Notifications](#notifications).
-- **Shelf and phone drop.** Keep files on the island, send files from your phone over Wi-Fi, or pair a phone to send from any network.
+- **Shelf.** Drop files on the island to keep them close, then drag them out again.
 - **Add-ons**, each with its switch: Tasks, Focus and Notifications (on until switched off), Clipboard history, Screen time, Meeting notes (records a call, then Gemini writes the notes and the transcript, with your own API key), the Script reader, Prayer times and Japanese readings. Off, a feature doesn't run.
 - **Settings** you can search, and a backup of your settings and data to take to another PC.
 
 ## Your data stays on your computer
 
-No account, no ads, no analytics. Lyrics lookups go to LRCLIB while a song plays. Everything else that goes online (Apple Music lyrics, paired phones, add-on downloads, cities for prayer times) does so only after you switch it on. [PRIVACY.md](PRIVACY.md) lists every request.
+No account, no ads, no analytics. Lyrics lookups go to LRCLIB while a song plays. Everything else that goes online (Apple Music lyrics, add-on downloads, cities for prayer times) does so only after you switch it on. [PRIVACY.md](PRIVACY.md) lists every request.
 
 Settings and data live in `%APPDATA%\Hihu\`, the cache and the log in `%LOCALAPPDATA%\Hihu\`.
 
@@ -60,7 +60,7 @@ The crates keep Oyenza's `poni` names; the exe is `hihu.exe`. Close Hihu Island 
 
 | Crate | What |
 |---|---|
-| `crates/poni-core` | Logic with no Windows in it (springs, lyrics, Pomodoro, tasks, settings…), Phone drop's small web server and paired phone drop. Unit-tested on any OS. |
+| `crates/poni-core` | Logic with no Windows in it (springs, lyrics, Pomodoro, tasks, settings…). Unit-tested on any OS. |
 | `crates/studio-diorama` | The Diorama theme's picture, in plain Rust with no dependencies. |
 | `crates/poni` | The app: Win32, Direct2D and WinRT through [windows-rs](https://github.com/microsoft/windows-rs). |
 
@@ -71,9 +71,7 @@ The crates keep Oyenza's `poni` names; the exe is `hihu.exe`. Close Hihu Island 
 - Hihu Island is built on [Oyenza Studio](https://github.com/lucacadalora/oyenza-studio) by Jatevo Labs and its contributors (MIT).
 - Synced lyrics come from [LRCLIB](https://lrclib.net), a free and open lyrics database.
 - With your token, lyrics can also come from [Apple Music](https://music.apple.com).
-- Phone drop follows the design of [Windfall](https://github.com/UvejsGj/Windfall)'s phone page (MIT). QR codes come from [qrcodegen](https://github.com/nayuki/QR-Code-generator) (MIT).
 - Romaji under Japanese lyrics comes from Windows' own reading analyzer or, on PCs without Windows' Japanese data, from [mecab-ipadic](https://taku910.github.io/mecab/) read with [vibrato](https://github.com/daac-tools/vibrato) (MIT/Apache-2.0).
-- Paired phones follow the idea of [PairDrop](https://github.com/schlagmichdoch/PairDrop)'s paired devices (no code taken). The WebRTC link is [str0m](https://github.com/algesten/str0m) (MIT or Apache-2.0).
 - Prayer times use the sun's position and calculation methods from [Adhan](https://github.com/batoulapps/adhan-js) (MIT), Kemenag RI's rules, and reference points fitted to Kemenag's published schedule. Cities outside Indonesia come from [GeoNames](https://www.geonames.org) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), their time zones from the IANA time zone database. The adzan is "The Adhan - Muslim Call to Prayer - Aaqib Azeez" by Atcovi, from [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:The_Adhan_-_Muslim_Call_to_Prayer_-_Aaqib_Azeez.mp3), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 - Built with [windows-rs](https://github.com/microsoft/windows-rs) and [serde](https://serde.rs).
 

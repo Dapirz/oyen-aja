@@ -136,10 +136,6 @@ pub enum AppEvent {
     /// Files are being dragged over the island (true) or left (false).
     DragHover(bool),
     ShelfThumb { path: String, image: Option<Image> },
-    /// Phone drop's server: a phone opened the page, asked, sent, gave up.
-    Phone(poni_core::phonedrop::Event),
-    /// Paired phones: pairing done, the list changed, files from a phone.
-    Paired(poni_core::pairdrop::MeetEvent),
     /// Where an add-on's files stand (`services::addons`).
     Addon { id: &'static str, status: poni_core::addons::Status },
     /// Where Windows says the PC is (`services::location`), for prayer times.
@@ -181,8 +177,6 @@ impl AppEvent {
             AppEvent::TopWindows(..) => "AppEvent::TopWindows",
             AppEvent::ShelfAdd(..) => "AppEvent::ShelfAdd",
             AppEvent::DragHover(..) => "AppEvent::DragHover",
-            AppEvent::Phone(..) => "AppEvent::Phone",
-            AppEvent::Paired(..) => "AppEvent::Paired",
             AppEvent::Located(..) => "AppEvent::Located",
             AppEvent::Notify(..) => "AppEvent::Notify",
             AppEvent::Autostart(..) => "AppEvent::Autostart",

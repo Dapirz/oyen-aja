@@ -99,21 +99,6 @@ pub fn apple_music_web_token_path() -> PathBuf {
     cache_dir().join("apple-music-web.json")
 }
 
-/// Where files sent from a phone land: `Downloads\Hihu Island` (wherever the
-/// user moved Downloads to): Shelf items link to the files in it. Under
-/// `PONI_HOME` for the self-test.
-pub fn phone_inbox_dir() -> PathBuf {
-    if let Some(h) = home_override() {
-        return h.join("phone-drop");
-    }
-    let downloads = downloads_dir().unwrap_or_else(|| env_dir("USERPROFILE").join("Downloads"));
-    downloads.join(crate::version::APP_NAME)
-}
-
-fn downloads_dir() -> Option<PathBuf> {
-    known_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads)
-}
-
 fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Com::CoTaskMemFree;
@@ -133,9 +118,9 @@ pub fn addons_dir() -> PathBuf {
     cache_dir().join("addons")
 }
 
-/// Paired phones (their pairing secrets and names), sealed with DPAPI.
-/// Removing every phone deletes the file.
-pub fn paired_phones_path() -> PathBuf {
+/// The paired phones file of the removed phone drop (pairing secrets, sealed
+/// with DPAPI): deleted once at start if a copy from before left it.
+pub fn old_paired_phones_path() -> PathBuf {
     cache_dir().join("paired-phones.bin")
 }
 

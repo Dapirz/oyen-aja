@@ -2,17 +2,13 @@
 
 Hihu Island needs no account, and has no ads, no analytics and no tracking. It has no server of its own. What it sends, and only when, is below.
 
-Hihu Island is a fork of Oyenza Studio. A few features still use servers that Oyenza Studio runs (paired phones, cities for prayer times, add-on downloads); they are named below.
+Hihu Island is a fork of Oyenza Studio. A few features still use servers that Oyenza Studio runs (cities for prayer times, add-on downloads); they are named below.
 
 ## What leaves your PC
 
 **Lyrics lookups.** When a song plays and **Synced lyrics** is on, Hihu Island asks [LRCLIB](https://lrclib.net), a free public lyrics library, for that song's lyrics. The request carries the song's title, artist, album and length, plus a User-Agent that names Hihu Island and links to this project. LRCLIB is run by other people and has its own terms. Answers are cached on your PC, so a song isn't looked up again every time it plays. To stop lookups, right-click the island or the tray icon and turn off **Synced lyrics**.
 
 **Apple Music lyrics, only if you turn them on.** If you add your Apple Music token (right-click the island, then **Apple Music lyrics › Use token from clipboard**), Hihu Island also asks Apple Music for lyrics the way Apple's web player does: it checks the token, searches Apple Music's catalog for the playing song's artist and title, and downloads that song's lyrics. These requests go to Apple (`music.apple.com` and `amp-api.music.apple.com`) and carry your token; the token goes nowhere else. To stop, choose **Remove token** in the same menu.
-
-**Phone drop, only while its panel is open.** When you open Phone drop on the Shelf, Hihu Island serves a small web page on your local network so your phone can send files to the Shelf and save Shelf files. Only a device on the same network with that session's secret link, which only the QR code carries, can open it. Files go straight between your phone and your PC, never through the internet. Nothing from an upload is read until you click **Accept**. The page stops working when you click **Done**, or after 10 minutes without a phone.
-
-**Paired phones, only after you pair one.** **Pair a phone** (Shelf › Phone) shows a QR code with a pairing secret made on your PC. The phone that scans it keeps the secret, and so does your PC, sealed so only your Windows account can read it. From then on, while Hihu Island runs, it keeps one request open at Oyenza Studio's meeting server, `drop.oyenza.com`, so the phone can find the PC from any network. The server sees your PC's and phone's IP addresses, when they are online, and an address for the pair derived from the secret; it never sees the secret itself, a device name, a file name or a file. Every message through it is signed with the secret. Files then go straight between phone and PC, encrypted by WebRTC with keys made on the two devices. When both networks block a direct link, they pass through a relay run by Cloudflare that forwards the encrypted bytes and can't read them. To find its own internet address, Hihu Island also asks a public STUN server (Cloudflare's or Google's) when a phone connects. **Remove** a phone in **Paired phones** and the pair stops working on both sides; with no paired phones, nothing is sent.
 
 **Add-ons, only the ones you switch on.** Switching an add-on on downloads its files from Oyenza Studio's releases on GitHub (`github.com`, served from `release-assets.githubusercontent.com`). Nothing about you goes with the request beyond what any download carries (your IP address and a User-Agent naming Hihu Island). Each file is checked against the size and fingerprint built into the app and refused if it differs. Switching the add-on off deletes its files. While every add-on is off, nothing is downloaded.
 
@@ -42,7 +38,5 @@ Nothing else is sent anywhere. Music, volume, Bluetooth battery levels and the c
 | Backups you export (settings, tasks, calendar events, the Shelf's list), only when you press Export | `Documents\Hihu Island\Backups\` |
 | Meeting notes you took, as Markdown | `Documents\Hihu Island\Notes\` |
 | Clipboard history, while that add-on is on (the text you copied, kept as long as you set), sealed the same way | `%LOCALAPPDATA%\Hihu\clipboard.bin` |
-| Paired phones (their pairing secrets and names), sealed the same way | `%LOCALAPPDATA%\Hihu\` |
 | Files of the add-ons you switched on, deleted when you switch the add-on off | `%LOCALAPPDATA%\Hihu\addons\` |
 | The Glass theme's copy of the screen behind the island, only while Glass is on | Memory only, never written to disk |
-| Files you accepted from your phone, and files your paired phones sent | `Downloads\Hihu Island\` |

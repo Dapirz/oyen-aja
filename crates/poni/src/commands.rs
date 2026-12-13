@@ -20,30 +20,6 @@ pub enum Sound {
     Chime,
 }
 
-/// Phone drop (the Shelf's phone panel).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PhoneCmd {
-    /// Start it (or try again after an error).
-    Open,
-    /// Stop it; files still coming in are dropped.
-    Close,
-    /// Answer the phone's question.
-    Answer { id: u64, accept: bool },
-}
-
-/// Paired phones (also in the Shelf's phone panel; `services::pairdrop`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PairCmd {
-    /// Show a pairing QR code in the panel.
-    Begin,
-    /// Back to the same-Wi-Fi code (a pairing code stops working).
-    Back,
-    /// Show the paired phones.
-    List,
-    /// Forget a paired phone (by its room on the meeting server).
-    Remove(String),
-}
-
 /// Requests for Notifications (`services::notifications`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotifyCmd {
@@ -93,8 +69,6 @@ pub enum Command {
     OtherLyrics,
     /// Start with Windows on or off (the Settings page's switch).
     SetAutostart(bool),
-    Phone(PhoneCmd),
-    Pair(PairCmd),
     /// Get one of Prayer times' online city files ("ed", "near/55_-5"; the
     /// answer: `AppEvent::Cities`).
     GetCities(String),

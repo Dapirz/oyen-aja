@@ -1,6 +1,7 @@
-//! File names from a phone, made safe to create on Windows.
+//! File names made safe to create on Windows, and sizes as the island shows
+//! them.
 //!
-//! The name the person saw on the island is the name the file gets, minus
+//! A name is kept as it was given, minus
 //! anything Windows can't store or that could point somewhere else: path
 //! parts, control and direction-override characters, reserved device names.
 
@@ -11,7 +12,7 @@ pub const MAX_NAME_CHARS: usize = 160;
 
 /// A single safe file name for `raw`. Never empty, never a path.
 pub fn safe_name(raw: &str) -> String {
-    // Only the last path part: phones send bare names, but never trust that.
+    // Only the last path part: names are usually bare, but never trust that.
     let last = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let mut s: String = last
         .chars()
@@ -119,9 +120,40 @@ fn same_name(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
+/// "4.1 MB", "820 KB", "12 bytes": sizes as the island shows them.
+pub fn fmt_bytes(n: u64) -> String {
+    const K: f64 = 1000.0;
+    let f = n as f64;
+    if n < 1000 {
+        format!("{n} {}", if n == 1 { "byte" } else { "bytes" })
+    } else if f < K * K {
+        format!("{:.0} KB", f / K)
+    } else if f < K * K * K {
+        let mb = f / (K * K);
+        if mb < 10.0 {
+            format!("{mb:.1} MB")
+        } else {
+            format!("{mb:.0} MB")
+        }
+    } else {
+        format!("{:.1} GB", f / (K * K * K))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_sizes() {
+        assert_eq!(fmt_bytes(0), "0 bytes");
+        assert_eq!(fmt_bytes(1), "1 byte");
+        assert_eq!(fmt_bytes(999), "999 bytes");
+        assert_eq!(fmt_bytes(820_400), "820 KB");
+        assert_eq!(fmt_bytes(4_120_000), "4.1 MB");
+        assert_eq!(fmt_bytes(84_000_000), "84 MB");
+        assert_eq!(fmt_bytes(1_260_000_000), "1.3 GB");
+    }
 
     #[test]
     fn keeps_ordinary_names() {

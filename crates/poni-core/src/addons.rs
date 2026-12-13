@@ -8,7 +8,7 @@
 //! The apps' `services::addons` (one file, the Windows app's, which the Mac
 //! app runs too) does the downloading.
 
-use crate::phonedrop::fmt_bytes;
+use crate::names::fmt_bytes;
 use crate::settings::Settings;
 use crate::sha256;
 

@@ -22,8 +22,6 @@ pub mod media;
 pub mod mic;
 pub mod notes;
 pub mod osd;
-pub mod pairdrop;
-pub mod phonedrop;
 pub mod netspeed;
 pub mod ping;
 pub mod power;
@@ -48,7 +46,6 @@ pub struct Services {
     audio: Option<audio::AudioService>,
     _bluetooth: Option<bluetooth::BluetoothService>,
     fullscreen: Option<fullscreen::FullscreenWatcher>,
-    pairdrop: Option<pairdrop::PairDropService>,
     addons: Option<addons::AddonService>,
 }
 
@@ -72,8 +69,6 @@ impl Services {
         let audio = started("audio", audio::AudioService::start(sink.clone()));
         let bluetooth = started("bluetooth", bluetooth::BluetoothService::start(sink.clone()));
         let fullscreen = started("fullscreen", fullscreen::FullscreenWatcher::start(helper, sink.clone()));
-        // Asks nothing until a phone is paired.
-        let pairdrop = started("pair drop", pairdrop::PairDropService::start(sink.clone()));
         // Asleep unless an add-on is on; then it only checks the files it has.
         let on = poni_core::addons::ALL
             .iter()
@@ -81,7 +76,7 @@ impl Services {
             .map(|a| a.id)
             .collect();
         let addons = started("add-ons", addons::AddonService::start(sink.clone(), on));
-        Self { media, lyrics, audio, _bluetooth: bluetooth, fullscreen, pairdrop, addons }
+        Self { media, lyrics, audio, _bluetooth: bluetooth, fullscreen, addons }
     }
 
     pub fn stop(self, _helper: HWND) {
@@ -136,37 +131,6 @@ impl Services {
         if let Some(l) = &self.lyrics {
             l.request(s);
         }
-    }
-
-    /// Show a pairing QR code: the link, or a sentence for the panel.
-    pub fn pair_begin(&self) -> Result<String, String> {
-        match &self.pairdrop {
-            Some(p) => p.begin_pairing(),
-            None => Err("Pairing couldn't start on this PC.".into()),
-        }
-    }
-
-    pub fn pair_cancel(&self) {
-        if let Some(p) = &self.pairdrop {
-            p.cancel_pairing();
-        }
-    }
-
-    pub fn pair_remove(&self, room: &str) {
-        if let Some(p) = &self.pairdrop {
-            p.remove(room);
-        }
-    }
-
-    /// The Shelf's files, which connected paired phones may save.
-    pub fn pair_shelf(&self, paths: Vec<std::path::PathBuf>) {
-        if let Some(p) = &self.pairdrop {
-            p.set_shelf(paths);
-        }
-    }
-
-    pub fn pairs(&self) -> Vec<poni_core::pairdrop::Pair> {
-        self.pairdrop.as_ref().map(|p| p.pairs()).unwrap_or_default()
     }
 
     /// The Apple Music token on disk was saved or removed.

@@ -831,7 +831,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     item(Key::BackupFolder, "Backups folder", Some("Documents \u{203a} Hihu Island \u{203a} Backups"), Ctl::Button("Open")),
                 ],
             ),
-            Block::Note("Keys saved for this PC (Gemini, Apple Music) and paired phones stay out of a backup."),
+            Block::Note("Keys saved for this PC (Gemini, Apple Music) stay out of a backup."),
         ],
     }
 }
@@ -2003,7 +2003,7 @@ fn tab_line(p: PageKind) -> &'static str {
     match p {
         PageKind::Media => "Now playing, with its lyrics",
         PageKind::Today => "The date and this month's weeks",
-        PageKind::Shelf => "Files for a moment, and your phone",
+        PageKind::Shelf => "Files for a moment",
         p => page_addon(p).map_or("", |a| a.blurb),
     }
 }

@@ -93,7 +93,7 @@ Per area. Semua add-on punya switch di halaman Add-ons; yang mati tidak jalan sa
 
 ### Settings, data, backup
 - Jendela Settings: sidebar ISLAND / FEATURES, ketik apa saja untuk mencari (`settings_window::search`: baris yang cocok saja, seluruh section kalau hanya namanya yang cocok; Esc menghapus pencarian dulu; jendela mengambil keyboard saat dibuka lewat `AttachThreadInput`, karena island tidak pernah aktif), dropdown (`Ctl::Menu`, menu Win32 `tray::pick`) untuk pilihan panjang seperti mic.
-- Backup (Settings → About): Export ke `Documents\Hihu Island\Backups\Hihu backup YYYY-MM-DD.json` (settings + data.json, `poni_core::backup`); Import memakai backup terbaru di folder itu, ditekan dua kali. Kunci DPAPI (Gemini, Apple Music) dan pasangan HP tidak ikut.
+- Backup (Settings → About): Export ke `Documents\Hihu Island\Backups\Hihu backup YYYY-MM-DD.json` (settings + data.json, `poni_core::backup`); Import memakai backup terbaru di folder itu, ditekan dua kali. Kunci DPAPI (Gemini, Apple Music) tidak ikut.
 
 Sudah dihapus (selesai 22 Nov 2026, satu commit per fitur di `main`, `git log 1790ee2..ba747ac`):
 - Stocks, Caffeine, Health, IELTS, AI usage (termasuk crate `studio-usage`), Screen recorder (Record), System.
@@ -102,12 +102,13 @@ Sudah dihapus (selesai 22 Nov 2026, satu commit per fitur di `main`, `git log 17
 - Tab Oyenza, login dan sign-in, notifikasi uang dan tagihan, Studio Pro (`Addon::pro`), dan bagian Today yang butuh login.
 - Updater ke studio.oyenza.com. Update Hihu cukup dengan build ulang.
 - Downloader (yt-dlp) beserta halaman Downloads dan pill download (dihapus 23 Nov 2026; user sudah punya app downloader sendiri). Tool lama di `%LOCALAPPDATA%\Hihu\addons\downloader` dihapus sekali saat start.
+- Phone drop (kirim/terima file dengan HP: QR di Wi-Fi dan HP berpasangan lewat drop.oyenza.com) beserta folder `server/` (dihapus 14 Des 2026; rak Shelf tetap). File `paired-phones.bin` sisa copy lama dihapus sekali saat start.
 - Ukuran poni.exe: 9,55 MB (sebelum Stocks) → 6,61 MB.
 - Kalau butuh kode yang sudah dihapus, ambil dari commit sebelum penghapusannya, contoh `git show 0800e50^:crates/poni/src/pages/health.rs` (Health dihapus di `0800e50`).
 
-Sisa brand Oyenza/Oyen di app sudah dibersihkan (`2e062b5`): tema Oyen, `oyen::app_icon` diganti ikon Hihu (`logo.rs`), `docs/brand`, `res/poni.ico`, User-Agent, README dan PRIVACY. Tools rilis, website, CI, installer dan aset brand Oyenza juga sudah dihapus (23 Nov 2026); yang tersisa: `site/places` (data kota dunia, dipakai tes sholat dan dibaca app dari GitHub, lihat di bawah), `server/` (kode drop.oyenza.com), komentar kode yang menyebut asal kode, dan ARCHITECTURE.md.
+Sisa brand Oyenza/Oyen di app sudah dibersihkan (`2e062b5`): tema Oyen, `oyen::app_icon` diganti ikon Hihu (`logo.rs`), `docs/brand`, `res/poni.ico`, User-Agent, README dan PRIVACY. Tools rilis, website, CI, installer dan aset brand Oyenza juga sudah dihapus (23 Nov 2026); yang tersisa: `site/places` (data kota dunia, dipakai tes sholat dan dibaca app dari GitHub, lihat di bawah), komentar kode yang menyebut asal kode, dan ARCHITECTURE.md.
 
-Fork ini masih memakai server Oyenza: `drop.oyenza.com` (pairing HP), `quran.oyenza.com` (link). Sejak 11 Des 2026 file add-on diambil dulu dari release fork ini sendiri (`addon-sholat-3`, `addon-ja-1` di `Dapirz/oyen-aja`, salinan byte-sama), dan kota sholat di luar Indonesia dari `raw.githubusercontent.com/Dapirz/oyen-aja/main/site/places/1/`; Oyenza (`lucacadalora/oyenza-studio`, `studio.oyenza.com/places`) hanya cadangan (`poni_core::addons::RELEASES`, `world::BASE_URLS`). Jadi repo harus tetap publik, `site/places/1` jangan dipindah, dan add-on dengan `tag` baru perlu release baru di fork ini dengan file yang sama.
+Fork ini masih memakai server Oyenza: `quran.oyenza.com` (link). Sejak 11 Des 2026 file add-on diambil dulu dari release fork ini sendiri (`addon-sholat-3`, `addon-ja-1` di `Dapirz/oyen-aja`, salinan byte-sama), dan kota sholat di luar Indonesia dari `raw.githubusercontent.com/Dapirz/oyen-aja/main/site/places/1/`; Oyenza (`lucacadalora/oyenza-studio`, `studio.oyenza.com/places`) hanya cadangan (`poni_core::addons::RELEASES`, `world::BASE_URLS`). Jadi repo harus tetap publik, `site/places/1` jangan dipindah, dan add-on dengan `tag` baru perlu release baru di fork ini dengan file yang sama.
 
 Identitas sendiri sudah selesai (`1790ee2`): nama app Hihu Island, ikon, folder data, mutex, kelas window, Run value dan uninstall key baru.
 
