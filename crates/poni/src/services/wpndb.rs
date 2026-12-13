@@ -115,7 +115,31 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     let key = format!("{name}=\"");
     let i = tag.find(&key)? + key.len();
     let j = tag[i..].find('"')? + i;
-    Some(tag[i..j].replace("&amp;", "&").replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">"))
+    Some(unescape(&tag[i..j]))
+}
+
+/// XML's five entities decoded in one pass, so "&amp;quot;" becomes
+/// "&quot;" and stays that, not a quote mark.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let hit = [("&amp;", '&'), ("&quot;", '"'), ("&apos;", '\''), ("&lt;", '<'), ("&gt;", '>')].into_iter().find(|(e, _)| rest.starts_with(e));
+        match hit {
+            Some((e, c)) => {
+                out.push(c);
+                rest = &rest[e.len()..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A picture on this PC: a Windows path, or a file:/// address of one.
@@ -167,17 +191,17 @@ pub fn protocol_launch(xml: &str) -> Option<String> {
     attr(tag, "launch").map(|l| l.trim().to_string()).filter(|l| uri_ok(l))
 }
 
-/// Schemes never opened from a notification, whatever it says: files and
-/// folders, scripts, and the ones that have run code or searched shares
-/// when opened (Windows' own help and search, Office's command links).
-const DENIED: &[&str] = &[
-    "file", "shell", "javascript", "vbscript", "ms-msdt", "search", "search-ms", "ms-search", "ldap", "res", "about", "mk", "its", "ms-its", "ms-officecmd",
-    "ms-appinstaller", "ms-excel", "ms-word", "ms-powerpoint",
-];
+/// Schemes a notification may open, and nothing else: a toast's address
+/// comes from whichever app sent it, so only these well-known ones go to
+/// the shell. Anything else opens the app instead.
+/// - http, https, mailto: web pages and mail links in toasts.
+/// - ms-settings: Windows' Settings pages (updates, Bluetooth, ...).
+/// - windowsdefender: Windows Security's own toasts.
+/// - ms-windows-store: Microsoft Store update and download toasts.
+const ALLOWED: &[&str] = &["http", "https", "mailto", "ms-settings", "windowsdefender", "ms-windows-store"];
 
-/// An address with a scheme ("windowsdefender:", "https:", "ms-settings:"),
-/// no spaces, quotes or control characters, not too long, and not one of
-/// the [`DENIED`] schemes.
+/// An address with one of the [`ALLOWED`] schemes (any letter case), no
+/// spaces, quotes or control characters, and not too long.
 pub(crate) fn uri_ok(uri: &str) -> bool {
     let Some((scheme, rest)) = uri.split_once(':') else { return false };
     let scheme_ok = scheme.len() >= 2
@@ -187,7 +211,7 @@ pub(crate) fn uri_ok(uri: &str) -> bool {
         && !rest.is_empty()
         && uri.len() <= 2048
         && !uri.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '|' | '^' | '`'))
-        && !DENIED.contains(&scheme.to_ascii_lowercase().as_str())
+        && ALLOWED.contains(&scheme.to_ascii_lowercase().as_str())
 }
 
 /// Notification `id`'s sender picture, decoded, if it has one on this PC.
@@ -215,10 +239,21 @@ mod tests {
         // An app's own arguments: the app opens instead.
         assert_eq!(protocol_launch(r#"<toast launch="action=reply&amp;id=4"><visual/></toast>"#), None);
         assert_eq!(protocol_launch(r#"<toast><visual/></toast>"#), None);
-        for bad in ["file:///C:/x.exe", "search-ms:query=x", "ms-msdt:/id", "javascript:alert(1)", "https://a b", "C:\\x.exe", "x:", "a"] {
+        let mixed = r#"<toast launch="HTTPS://example.com/a" activationType="protocol"/>"#;
+        assert_eq!(protocol_launch(mixed).as_deref(), Some("HTTPS://example.com/a"));
+        for ok in ["mailto:a@b.c", "ms-windows-store://downloadsandupdates"] {
+            let xml = format!(r#"<toast launch="{ok}" activationType="protocol"/>"#);
+            assert_eq!(protocol_launch(&xml).as_deref(), Some(ok), "{ok}");
+        }
+        for bad in ["zoommtg://join?x=1", "ms-photos:", "myapp:open", "file:///C:/x.exe", "search-ms:query=x", "ms-msdt:/id", "javascript:alert(1)", "https://a b", "C:\\x.exe", "x:", "a"] {
             let xml = format!(r#"<toast launch="{bad}" activationType="protocol"/>"#);
             assert_eq!(protocol_launch(&xml), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn entities_decode_once() {
+        assert_eq!(attr(r#"<t a="x&amp;quot;y &lt;&gt; &apos; &bogus;">"#, "a").as_deref(), Some("x&quot;y <> ' &bogus;"));
     }
 
     #[test]
