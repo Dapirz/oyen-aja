@@ -143,10 +143,7 @@ pub fn prayer_countdown(st: &AppState) -> Option<(poni_core::prayer::Prayer, i64
     if !st.prayer_on() {
         return None;
     }
-    let site = st.prayer_site()?;
-    poni_core::prayer::countdown(&site, st.prayer_now(), st.settings.prayer.remind_before_min)
-        .filter(|(m, _)| st.prayer.countdown_ok != Some(m.at))
-        .map(|(m, left)| (m.prayer, left))
+    st.prayer_countdown_due().map(|(m, left)| (m.prayer, left))
 }
 
 /// The countdown's words: "Dzuhur in 1:59" (minutes and seconds left;
@@ -320,9 +317,7 @@ fn prayer_countdown_at(st: &AppState) -> Option<i64> {
     if let Some(at) = st.imsak_due() {
         return Some(at);
     }
-    let site = st.prayer_site()?;
-    poni_core::prayer::countdown(&site, st.prayer_now(), st.settings.prayer.remind_before_min)
-        .filter(|(m, _)| st.prayer.countdown_ok != Some(m.at))
+    st.prayer_countdown_due()
         .map(|(m, _)| m.at)
         .or_else(|| st.iqomah_due().map(|(_, at)| at))
 }

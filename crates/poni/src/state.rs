@@ -839,6 +839,14 @@ impl AppState {
         self.prayer.place.as_ref().and_then(|p| p.site_for(self.settings.prayer.follow))
     }
 
+    /// The prayer whose countdown is due and its minutes left, unless its OK
+    /// put it away (`prayer.countdown_ok`). The countdown row and its OK both
+    /// read this, so they always agree on which prayer it is.
+    pub fn prayer_countdown_due(&self) -> Option<(PrayerMoment, i64)> {
+        let site = self.prayer_site()?;
+        poni_core::prayer::countdown(&site, self.prayer_now(), self.settings.prayer.remind_before_min).filter(|(m, _)| self.prayer.countdown_ok != Some(m.at))
+    }
+
     /// The prayer clock, UTC seconds (the self-test moves it).
     pub fn prayer_now(&self) -> i64 {
         self.unix + self.prayer.clock_shift
@@ -895,8 +903,7 @@ impl AppState {
             self.prayer.countdown_ok = Some(at);
             return None;
         }
-        let site = self.prayer_site()?;
-        if let Some((m, _)) = poni_core::prayer::countdown(&site, self.prayer_now(), self.settings.prayer.remind_before_min) {
+        if let Some((m, _)) = self.prayer_countdown_due() {
             self.prayer.countdown_ok = Some(m.at);
             return Some(m);
         }
