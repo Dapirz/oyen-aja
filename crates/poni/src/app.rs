@@ -534,6 +534,9 @@ pub struct App {
     /// One of the apps that lock the island (Settings > Island > Lock in
     /// these apps) is in front.
     front_locks: bool,
+    /// The program in front the last time one of the picked apps was
+    /// judged (lowercase file name), empty when it was unknown.
+    front_key: String,
     /// Ctrl+Alt+I unlocked the island while it locks by itself (a
     /// full-screen app, a picked app); it locks again once that app leaves
     /// the front and comes back.
@@ -811,6 +814,7 @@ impl App {
             mic_watch: None,
             island_locked: false,
             front_locks: false,
+            front_key: String::new(),
             auto_unlocked: false,
             lock_hotkey: None,
             language_looks: 0,
@@ -2260,9 +2264,13 @@ impl App {
         }
         // The island's own lock: a full-screen app in front, or a picked app.
         if (before.auto_lock_fullscreen, &before.auto_lock_apps) != (self.st.settings.auto_lock_fullscreen, &self.st.settings.auto_lock_apps) {
-            let was = self.locked();
+            // Locked or not under the settings from before the change.
+            let was = self.locked_under(before);
             if self.st.settings.auto_lock_apps.is_empty() {
                 self.front_locks = false;
+                self.front_key.clear();
+            } else if before.auto_lock_apps != self.st.settings.auto_lock_apps {
+                self.front_recheck();
             }
             self.sync_front_reports();
             self.lock_changed(was);
@@ -2969,7 +2977,17 @@ impl App {
     /// The island locks by itself now: a full-screen app is in front (Lock
     /// in full-screen apps), or one of the picked apps (Lock in these apps).
     fn auto_lock_on(&self) -> bool {
-        (self.st.settings.auto_lock_fullscreen && self.fullscreen_on) || self.front_locks
+        self.auto_lock_under(&self.st.settings)
+    }
+
+    fn auto_lock_under(&self, s: &Settings) -> bool {
+        (s.auto_lock_fullscreen && self.fullscreen_on) || self.front_locks
+    }
+
+    /// [`Self::locked`] as it was under settings `s` (the ones from before a
+    /// change), with what's in front now.
+    fn locked_under(&self, s: &Settings) -> bool {
+        self.island_locked || (self.auto_lock_under(s) && !self.auto_unlocked)
     }
 
     /// The island is locked: by Ctrl+Alt+I or the tray, or by itself
@@ -3005,9 +3023,7 @@ impl App {
         if self.st.settings.auto_lock_apps.is_empty() {
             return;
         }
-        let own = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
-        let Some(front) = crate::screentime::app_of(hwnd, own) else { return };
-        let hit = self.st.settings.auto_lock_apps.iter().any(|a| a.key == front.key);
+        let Some(hit) = self.front_hit(hwnd) else { return };
         if hit != self.front_locks {
             let was = self.locked();
             self.front_locks = hit;
@@ -3015,6 +3031,38 @@ impl App {
             self.auto_unlocked &= hit;
             self.lock_changed(was);
         }
+    }
+
+    /// Whether window `hwnd` is one of the picked apps; None for Hihu's own
+    /// windows, which change nothing. An app that can't be identified
+    /// counts as not picked.
+    fn front_hit(&mut self, hwnd: HWND) -> Option<bool> {
+        use crate::screentime::Key;
+        let own = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
+        match crate::screentime::key_of(hwnd, own) {
+            Key::Skip => None,
+            Key::Unknown => {
+                self.front_key.clear();
+                Some(false)
+            }
+            Key::App(k) => {
+                let hit = self.st.settings.auto_lock_apps.iter().any(|a| a.key == k);
+                self.front_key = k;
+                Some(hit)
+            }
+        }
+    }
+
+    /// The picked apps changed (still some): judge what's in front again
+    /// now, so unchecking the app in front unlocks and checking it locks.
+    /// With Hihu's own window in front (Settings), the last app that was.
+    fn front_recheck(&mut self) {
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        self.front_locks = match self.front_hit(fg) {
+            Some(hit) => hit,
+            None => !self.front_key.is_empty() && self.st.settings.auto_lock_apps.iter().any(|a| a.key == self.front_key),
+        };
+        self.auto_unlocked &= self.front_locks;
     }
 
     /// The foreground hook says which window came to the front while

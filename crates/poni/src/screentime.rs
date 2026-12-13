@@ -125,21 +125,59 @@ impl Tracker {
 /// frame. None for Hihu itself (`own_pid`) or a window without a process.
 /// For the island's lock in picked apps; Screen time keeps its own names.
 pub fn app_of(hwnd: HWND, own_pid: u32) -> Option<Front> {
-    if hwnd.is_invalid() {
-        return None;
-    }
-    let mut pid = pid_of(hwnd)?;
-    if pid == own_pid {
-        return None;
-    }
-    let mut path = exe_path(pid)?;
-    if file_name(&path).eq_ignore_ascii_case("ApplicationFrameHost.exe") {
-        pid = store_app_pid(hwnd, pid)?;
-        path = exe_path(pid)?;
-    }
+    let Located::Path(path) = locate(hwnd, own_pid) else { return None };
     let key = file_name(&path).to_lowercase();
     let name = program_name(&path).unwrap_or_else(|| stem(&path));
     Some(Front { key, name, path })
+}
+
+/// Which app a window belongs to, as far as it can be told.
+pub enum Key {
+    /// No window, or one of Hihu's own: says nothing about what's in front.
+    Skip,
+    /// An app whose program can't be found out (a protected or elevated
+    /// process, a Store frame with no app behind it yet).
+    Unknown,
+    /// The program's file name, lowercase.
+    App(String),
+}
+
+/// Only the program's file name for window `hwnd`, without reading its
+/// version resource for a display name (that is what [`app_of`] adds, and
+/// the lock only compares file names). Runs on every change of the front
+/// window while an app is picked, so it stays cheap.
+pub fn key_of(hwnd: HWND, own_pid: u32) -> Key {
+    match locate(hwnd, own_pid) {
+        Located::Skip => Key::Skip,
+        Located::Unknown => Key::Unknown,
+        Located::Path(p) => Key::App(file_name(&p).to_lowercase()),
+    }
+}
+
+enum Located {
+    Skip,
+    Unknown,
+    Path(String),
+}
+
+/// The program's path behind window `hwnd`; a Store app's own process
+/// behind its frame.
+fn locate(hwnd: HWND, own_pid: u32) -> Located {
+    if hwnd.is_invalid() {
+        return Located::Skip;
+    }
+    let Some(mut pid) = pid_of(hwnd) else { return Located::Unknown };
+    if pid == own_pid {
+        return Located::Skip;
+    }
+    let Some(mut path) = exe_path(pid) else { return Located::Unknown };
+    if file_name(&path).eq_ignore_ascii_case("ApplicationFrameHost.exe") {
+        let Some(child) = store_app_pid(hwnd, pid) else { return Located::Unknown };
+        pid = child;
+        let Some(p) = exe_path(pid) else { return Located::Unknown };
+        path = p;
+    }
+    Located::Path(path)
 }
 
 /// Programs Windows itself runs: never offered as apps that lock the island.
