@@ -4829,9 +4829,15 @@ impl App {
     /// An iqomah's time came (its countdown ended): the island says so with
     /// the tone, whichever sound the prayers have (the adzan isn't played
     /// again), unless that's Silent. Quiet when it's late or a full-screen app
-    /// hides the island.
+    /// hides the island. A short iqomah can end while the adzan recording still
+    /// plays: then it only goes in the log, so the tone doesn't play over the
+    /// recording and its notice keeps the Stop button.
     fn iqomah_moment(&mut self, m: PrayerMoment, at: i64, ring: bool) {
         let Some(site) = self.st.prayer_site() else { return };
+        if self.st.prayer.adzan {
+            pinfo!("prayer: iqomah {} at {}, left unannounced while the adzan plays", m.prayer.name(), site.hhmm(at));
+            return;
+        }
         let place = self.st.prayer.place.as_ref().map_or(String::new(), |p| p.label.clone());
         let quiet = !ring || self.fullscreen_hidden || self.st.settings.prayer.sound == PrayerSound::Silent;
         if !quiet {
