@@ -306,13 +306,6 @@ pub struct PageUiState {
     /// The pointer rests on the Ping add-on's time on the closed island:
     /// the last minute's graph shows under it (`activities::ping_graph`).
     pub ping_graph: bool,
-    /// The Notes page: a short line beside the notes until a time
-    /// ("Copied"), and whether a recording is kept on this PC for Try again.
-    pub notes_note: Option<(String, f64)>,
-    pub notes_kept: bool,
-    /// The Gemini key's last four characters while one is saved (what
-    /// Settings shows of it).
-    pub notes_key: Option<String>,
     pub task_input: String,
     pub task_scroll: f32,
     pub shelf_scroll: f32,
@@ -445,13 +438,6 @@ pub struct AppState {
     pub screen_icons: std::collections::HashMap<String, crate::gfx::Image>,
     /// The Clipboard add-on's history.
     pub clip: poni_core::cliphist::ClipHistory,
-    /// The Notes page's meeting (the Meeting notes add-on).
-    pub notes: poni_core::notes::Taker,
-    /// The notes saved lately, newest first (path, when, title), read when
-    /// the Notes page opens.
-    pub notes_saved: Vec<(std::path::PathBuf, String, String)>,
-    /// The microphones there are (id, name), read when Settings opens.
-    pub microphones: Vec<(String, String)>,
     /// The notifications shown lately, newest first, and how many came
     /// since the list was last looked at (the badge).
     pub recent: std::collections::VecDeque<Recent>,
@@ -557,9 +543,6 @@ impl AppState {
             notify_logos: std::collections::HashMap::new(),
             notice_card_id: 0,
             notice_photo: None,
-            notes: Default::default(),
-            notes_saved: Vec::new(),
-            microphones: Vec::new(),
             recent: Default::default(),
             recent_unseen: 0,
             ping: None,
@@ -600,7 +583,6 @@ impl AppState {
             PageKind::Tasks => !st.tasks_on(),
             PageKind::Clipboard => !st.clipboard_on(),
             PageKind::Screentime => !st.screentime_on(),
-            PageKind::Notes => !st.notes_on(),
             PageKind::Focus => !st.focus_on(),
             p => st.tab_hidden(p),
         };
@@ -625,11 +607,6 @@ impl AppState {
     /// switched off, where this copy can read them (`notify_can`).
     pub fn notifications_on(&self) -> bool {
         self.notify_can && self.addon(poni_core::addons::NOTIFICATIONS.id) == AddonStatus::Ready
-    }
-
-    /// The Meeting notes add-on is on: the Notes tab shows.
-    pub fn notes_on(&self) -> bool {
-        self.addon(poni_core::addons::MEETING_NOTES.id) == AddonStatus::Ready
     }
 
     /// The Screen time add-on is on: it counts and its tab shows.

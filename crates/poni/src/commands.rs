@@ -74,13 +74,9 @@ pub enum Command {
     GetCities(String),
     /// Notifications.
     Notify(NotifyCmd),
-    /// The Notes page's buttons (Meeting notes).
-    Notes(NotesCmd),
     /// Open where a recent notification goes: its app (AppUserModelID) or
     /// the address its toast opens (its id; `shell::open_notification`).
     OpenApp(String, u32),
-    /// Settings > Meeting notes: the microphone menu.
-    PickMic,
     /// Settings > Island > Lock in these apps: the menu of apps.
     PickLockApps,
     /// Settings > Island > Lock with: the menu of key combinations.
@@ -92,31 +88,4 @@ pub enum Command {
     BackupImport,
     /// What the tray's menu used to do, from Settings (Apple Music's token).
     Menu(crate::tray::MenuCmd),
-}
-
-/// The Notes page's buttons (the Meeting notes add-on).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotesCmd {
-    /// Take notes: the recording starts.
-    Start,
-    /// Stop: the meeting is over, its notes get written.
-    Stop,
-    /// Try again: hand the kept recording over again.
-    Retry,
-    /// Throw the kept recording away.
-    Discard,
-    /// Open the notes' file, or the notes folder.
-    Open,
-    Folder,
-    /// Copy the notes (without the transcript) as Markdown.
-    Copy,
-    /// Back to Take notes.
-    Done,
-    /// The Gemini key: the one on the clipboard is saved (sealed), or the
-    /// saved one goes.
-    PasteKey,
-    RemoveKey,
-    /// A saved note from the list: open it, or to the Recycle Bin.
-    OpenSaved(usize),
-    RecycleSaved(usize),
 }

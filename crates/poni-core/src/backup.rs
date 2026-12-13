@@ -1,7 +1,7 @@
 //! A backup of what Hihu keeps, to take to another PC or a fresh Windows:
 //! the settings and the data (tasks, the calendar's events, the Shelf's list,
 //! the Script, the Focus count), in one JSON file. Keys sealed for this PC's
-//! Windows account (Gemini's, Apple Music's) stay out: they can't be read anywhere else.
+//! Windows account (Apple Music's) stay out: they can't be read anywhere else.
 
 use crate::settings::Settings;
 use crate::store::Store;
@@ -48,13 +48,13 @@ mod tests {
     #[test]
     fn a_backup_comes_back_whole() {
         let mut s = Settings::default();
-        s.notes_lang = "en".into();
+        s.music_clock = !s.music_clock;
         let mut st = Store::default();
         st.tasks.add("Bayar listrik", 1);
         st.agenda.add("Rapat", 2026, 11, 24, crate::agenda::Every::Weeks(1), Some(10), None);
         let text = make(&s, &st, 99).unwrap();
         let b = read(&text).unwrap();
-        assert_eq!(b.settings.notes_lang, "en");
+        assert_eq!(b.settings.music_clock, s.music_clock);
         assert_eq!(b.store.tasks.tasks[0].text, "Bayar listrik");
         assert_eq!(b.store.agenda.events[0].title, "Rapat");
         assert!(read(r#"{"kind":"other"}"#).is_err());

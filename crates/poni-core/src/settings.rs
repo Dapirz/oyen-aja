@@ -193,14 +193,6 @@ pub struct Settings {
     /// 5..=500) and for how long (seconds; None: until removed or pushed out).
     pub clipboard_max: u32,
     pub clipboard_keep_s: Option<u32>,
-    /// The Meeting notes add-on: the Gemini model that writes the notes
-    /// (`poni_core::notes::MODELS`, or any name typed into the file) and
-    /// their language ("id" or "en").
-    pub notes_model: String,
-    pub notes_lang: String,
-    /// The microphone Meeting notes records (Windows' device id); empty:
-    /// Windows' default, and whichever it switches to.
-    pub notes_mic: String,
     /// Today's calendar: the Hijri months on it; Ramadan mode (Imsak and
     /// Berbuka on the countdown, the fasting days on the calendar); the
     /// Tasks add-on's tasks due on a day. All off: the red dates, their
@@ -393,9 +385,6 @@ impl Default for Settings {
             music_clock: true,
             clipboard_max: 25,
             clipboard_keep_s: Some(86_400),
-            notes_model: crate::notes::DEFAULT_MODEL.to_string(),
-            notes_lang: "id".to_string(),
-            notes_mic: String::new(),
             cal_hijri: false,
             ramadan_mode: false,
             cal_tasks: false,
@@ -505,13 +494,6 @@ impl Settings {
         self.lyrics_size = self.lyrics_size.clamp(11, 18);
         self.clipboard_max = self.clipboard_max.clamp(5, 500);
         self.clipboard_keep_s = self.clipboard_keep_s.map(|s| s.clamp(60, 365 * 86_400));
-        self.notes_model = self.notes_model.trim().to_string();
-        if self.notes_model.is_empty() || !self.notes_model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b)) {
-            self.notes_model = crate::notes::DEFAULT_MODEL.to_string();
-        }
-        if !matches!(self.notes_lang.as_str(), "id" | "en") {
-            self.notes_lang = "id".to_string();
-        }
         self.island_scale_pct = self.island_scale_pct.clamp(80, 150);
         self.smoke_opacity_pct = self.smoke_opacity_pct.clamp(30, 95);
         self.paused_linger_s = self.paused_linger_s.map(|s| s.min(3600));

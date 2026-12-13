@@ -33,9 +33,6 @@ pub enum Icon {
     Minus,
     Close,
     Clipboard,
-    Copy,
-    /// The Notes tab (Meeting notes): a page with a sound wave over two lines of text.
-    Notes,
     /// Screen time: an hourglass.
     Hourglass,
     Calendar,
@@ -228,19 +225,6 @@ pub fn parts(icon: Icon) -> &'static [Part] {
         Bell => p![s("M6 11a6 6 0 0 1 12 0v4.2l1.6 2.3H4.4L6 15.2z"), s("M10 20.3a2.2 2.2 0 0 0 4 0")],
         Signal => p![s("M4 20v-2"), s("M9 20v-6"), s("M14 20v-10"), s("M19 20V5")],
         UpDown => p![s("M3 16l4 4l4-4"), s("M7 20V4"), s("M21 8l-4-4l-4 4"), s("M17 4v16")],
-        Copy => p![
-            s("M9.5 8.5h9A1.5 1.5 0 0 1 20 10v9.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 8 19.5V10a1.5 1.5 0 0 1 1.5-1.5z"),
-            s("M16 8.5v-3A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5V15a1.5 1.5 0 0 0 1.5 1.5H8"),
-        ],
-        Notes => p![
-            s("M6.5 3h11A1.5 1.5 0 0 1 19 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19.5v-15A1.5 1.5 0 0 1 6.5 3z"),
-            s("M8.5 8v1.5"),
-            s("M10.75 6.5v4.5"),
-            s("M13 7.25v3"),
-            s("M15.25 8v1.5"),
-            s("M8.5 14.5h7"),
-            s("M8.5 17.5h4.5"),
-        ],
         ChevronUp => p![s("M6.5 14.5L12 9l5.5 5.5")],
         Keyboard => p![
             s("M4.5 6.5h15A1.5 1.5 0 0 1 21 8v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5z"),
@@ -295,7 +279,7 @@ mod tests {
         Icon::Open, Icon::Eye,
         Icon::Gear,
         Icon::App, Icon::Addons, Icon::Moon, Icon::Stop, Icon::Script,
-        Icon::AppWindow, Icon::Bell, Icon::Message, Icon::Copy, Icon::Notes,
+        Icon::AppWindow, Icon::Bell, Icon::Message,
         Icon::ChevronUp, Icon::ChevronDown, Icon::ChevronLeft, Icon::ChevronRight, Icon::Grip, Icon::Keyboard, Icon::Sun, Icon::Clock, Icon::Pencil, Icon::Mic, Icon::Camera,
     ];
 

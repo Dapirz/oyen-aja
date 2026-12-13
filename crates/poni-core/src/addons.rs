@@ -192,21 +192,6 @@ pub const SCREEN_TIME: Addon = Addon {
     on_by_default: false,
 };
 
-/// Meeting notes: the Notes page. One click and the island records the
-/// microphone and the computer's own sound (a call in Meet, Zoom, Teams),
-/// then Google's Gemini, with the person's own API key, writes the notes and
-/// the transcript. Built in and off until switched on; off, there is no
-/// Notes tab and nothing of it runs (no recording, no calls), and a
-/// recording still kept goes.
-pub const MEETING_NOTES: Addon = Addon {
-    id: "notes",
-    title: "Meeting notes",
-    blurb: "Records a meeting; Gemini writes the notes and transcript.",
-    tag: "",
-    files: &[],
-    on_by_default: false,
-};
-
 /// Ping: 8.8.8.8's round trip once a second, beside the closed island's
 /// clock. Built in and off until switched on; off, nothing pings.
 pub const PING: Addon = Addon {
@@ -267,7 +252,7 @@ pub const NOTIFICATIONS: Addon = Addon {
 
 /// Every add-on, in the order the Add-ons page lists them: the built-in
 /// pages first, then the ones that download.
-pub const ALL: [&Addon; 11] = [&TASKS, &FOCUS, &NOTIFICATIONS, &CLIPBOARD, &SCREEN_TIME, &MEETING_NOTES, &SCRIPT_READER, &PING, &NET_SPEED, &PRAYER_TIMES, &JAPANESE_READINGS];
+pub const ALL: [&Addon; 10] = [&TASKS, &FOCUS, &NOTIFICATIONS, &CLIPBOARD, &SCREEN_TIME, &SCRIPT_READER, &PING, &NET_SPEED, &PRAYER_TIMES, &JAPANESE_READINGS];
 
 /// Whether Japanese readings switch themselves on for a song whose kanji went
 /// unread for want of them (`wants`): only while the person reads
@@ -480,7 +465,7 @@ mod tests {
     fn add_ons_are_listed_in_order_each_with_its_own_id() {
         // The Add-ons page's order: the built-in pages, then the downloads.
         let ids: Vec<&str> = ALL.iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["tasks", "focus", "notifications", "clipboard", "screentime", "notes", "script", "ping", "netspeed", "sholat", "ja"]);
+        assert_eq!(ids, ["tasks", "focus", "notifications", "clipboard", "screentime", "script", "ping", "netspeed", "sholat", "ja"]);
         // The Downloader left the app: a file that switched it on reads as off.
         assert_eq!(Addon::find("downloader"), None);
         for (i, a) in ALL.iter().enumerate() {

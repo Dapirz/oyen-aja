@@ -19,8 +19,6 @@ pub mod keys;
 pub mod location;
 pub mod lyrics;
 pub mod media;
-pub mod mic;
-pub mod notes;
 pub mod osd;
 pub mod netspeed;
 pub mod ping;

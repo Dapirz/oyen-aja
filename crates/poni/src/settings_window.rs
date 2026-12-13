@@ -161,13 +161,12 @@ pub enum Section {
     Addons,
     Focus,
     Clipboard,
-    Notes,
     Prayer,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 14] = [
+    pub const ALL: [Section; 13] = [
         Section::General,
         Section::Appearance,
         Section::Island,
@@ -179,7 +178,6 @@ impl Section {
         Section::Addons,
         Section::Focus,
         Section::Clipboard,
-        Section::Notes,
         Section::Prayer,
         Section::About,
     ];
@@ -197,7 +195,6 @@ impl Section {
             Section::Addons => "Add-ons",
             Section::Focus => "Focus",
             Section::Clipboard => "Clipboard",
-            Section::Notes => "Meeting notes",
             Section::Prayer => "Prayer times",
             Section::About => "About",
         }
@@ -217,7 +214,6 @@ impl Section {
             Section::Addons => "addons",
             Section::Focus => "focus",
             Section::Clipboard => "clipboard",
-            Section::Notes => "notes",
             Section::Prayer => "prayer",
             Section::About => "about",
         }
@@ -236,7 +232,6 @@ impl Section {
             Section::Addons => Icon::Addons,
             Section::Focus => Icon::Timer,
             Section::Clipboard => Icon::Clipboard,
-            Section::Notes => Icon::Notes,
             Section::Prayer => Icon::Moon,
             Section::About => Icon::Gear,
         }
@@ -256,7 +251,6 @@ impl Section {
             Section::Addons => Color::hex(0x0A84FF),
             Section::Focus => palette::ORANGE,
             Section::Clipboard => palette::PURPLE,
-            Section::Notes => palette::RED,
             Section::Prayer => Color::hex(0x30B0A0),
             Section::About => Color::hex(0x8E8E93),
         }
@@ -273,7 +267,6 @@ impl Section {
             Section::Prayer => st.prayer_on(),
             Section::Focus => st.focus_on(),
             Section::Clipboard => st.clipboard_on(),
-            Section::Notes => st.notes_on(),
             Section::Notifications => st.notifications_on(),
             _ => true,
         }
@@ -314,7 +307,6 @@ pub enum Key {
     MusicFps,
     ClipMax,
     ClipKeep,
-    NotesKey,
     NotifyAccess,
     CalHijri,
     CalRamadan,
@@ -326,11 +318,6 @@ pub enum Key {
     NotifyBanners,
     /// An app in the list, by its place.
     NotifyApp(u16),
-    NotesGetKey,
-    NotesModel,
-    NotesLang,
-    NotesMic,
-    NotesFolder,
     MusicProgress,
     MusicTwoRows,
     CoverTint,
@@ -451,8 +438,6 @@ const OPEN_ON: [(bool, &str); 2] = [(false, "Hover"), (true, "Click")];
 /// None: until removed or pushed out).
 const CLIP_MAX: [(u32, &str); 4] = [(10, "10"), (25, "25"), (50, "50"), (100, "100")];
 const CLIP_KEEP: [(Option<u32>, &str); 4] = [(Some(3_600), "1 hour"), (Some(86_400), "1 day"), (Some(7 * 86_400), "7 days"), (None, "Forever")];
-/// Meeting notes: the language the notes are written in.
-const NOTES_LANG: [(&str, &str); 2] = [("id", "Indonesian"), ("en", "English")];
 /// How long a paused song stays on the closed island (s; None: while paused).
 /// A song without lyrics: its title on the closed island all song long, or
 /// only for the moment a new track starts.
@@ -704,32 +689,6 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             }
             out
         }
-        Section::Notes => {
-            let key = match &st.ui.notes_key {
-                Some(end) => item(Key::NotesKey, "API key", Some(&format!("Saved on this PC, ending in {end}")), Ctl::Button("Remove")),
-                None => item(Key::NotesKey, "API key", Some("Copy your key, then paste it here"), Ctl::Button("Paste")),
-            };
-            let models = poni_core::notes::MODELS;
-            vec![
-                Block::Group(
-                    Some("Gemini"),
-                    vec![
-                        key,
-                        item(Key::NotesGetKey, "Get a key", Some("Free at Google AI Studio"), Ctl::Button("Open")),
-                        item(Key::NotesModel, "Model", Some("Flash and Flash-Lite are free; when one is busy, Flash-Lite writes them"), Ctl::Choice(names(&models), chosen(&models, s.notes_model.as_str()))),
-                    ],
-                ),
-                Block::Group(
-                    Some("Notes"),
-                    vec![
-                        item(Key::NotesLang, "Written in", Some("The notes; the transcript stays as spoken"), Ctl::Choice(names(&NOTES_LANG), chosen(&NOTES_LANG, s.notes_lang.as_str()))),
-                        item(Key::NotesMic, "Microphone", Some("What it records besides the PC's sound"), Ctl::Menu(mic_name(st))),
-                        item(Key::NotesFolder, "Saved notes", Some("Documents \u{203a} Hihu Island \u{203a} Notes"), Ctl::Button("Open")),
-                    ],
-                ),
-                Block::Note("The recording goes to Google for Gemini to hear, and is deleted there once the notes are written. On Gemini's free tier, Google may use it to improve its products."),
-            ]
-        }
         Section::Clipboard => vec![
             Block::Group(
                 Some("History"),
@@ -831,7 +790,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     item(Key::BackupFolder, "Backups folder", Some("Documents \u{203a} Hihu Island \u{203a} Backups"), Ctl::Button("Open")),
                 ],
             ),
-            Block::Note("Keys saved for this PC (Gemini, Apple Music) stay out of a backup."),
+            Block::Note("Keys saved for this PC (Apple Music) stay out of a backup."),
         ],
     }
 }
@@ -959,33 +918,6 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::NotifyApp(i) => match s.notifications.apps.get(i as usize).map(|a| (a.id.clone(), a.on)) {
             Some((id, on)) => s.notifications.set(&id, !on),
             None => return,
-        },
-        Key::NotesKey => {
-            let c = if st.ui.notes_key.is_some() { crate::commands::NotesCmd::RemoveKey } else { crate::commands::NotesCmd::PasteKey };
-            st.cmd(Command::Notes(c));
-            return;
-        }
-        Key::NotesGetKey => {
-            st.cmd(Command::OpenUrl(poni_core::notes::KEY_URL.into()));
-            return;
-        }
-        Key::NotesFolder => {
-            let dir = crate::paths::notes_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            st.cmd(Command::OpenPath(dir.to_string_lossy().into_owned()));
-            return;
-        }
-        Key::NotesModel => match act {
-            Act::Pick(i) if i < poni_core::notes::MODELS.len() => s.notes_model = poni_core::notes::MODELS[i].0.to_string(),
-            _ => return,
-        },
-        Key::NotesMic => {
-            st.cmd(Command::PickMic);
-            return;
-        }
-        Key::NotesLang => match act {
-            Act::Pick(i) if i < NOTES_LANG.len() => s.notes_lang = NOTES_LANG[i].0.to_string(),
-            _ => return,
         },
         Key::ClipMax => match act {
             Act::Pick(i) if i < CLIP_MAX.len() => s.clipboard_max = CLIP_MAX[i].0,
@@ -1573,7 +1505,6 @@ pub fn search(st: &AppState, query: &str) -> Vec<Block> {
     out
 }
 
-/// The microphone Meeting notes records, by its name.
 /// The Lock in these apps row's value: none, the one app, or how many.
 fn lock_apps_label(s: &poni_core::settings::Settings) -> String {
     match s.auto_lock_apps.as_slice() {
@@ -1581,14 +1512,6 @@ fn lock_apps_label(s: &poni_core::settings::Settings) -> String {
         [one] => one.name.clone(),
         all => format!("{} apps", all.len()),
     }
-}
-
-fn mic_name(st: &AppState) -> String {
-    let id = &st.settings.notes_mic;
-    if id.is_empty() {
-        return "Windows' default".into();
-    }
-    st.microphones.iter().find(|m| m.0 == *id).map_or("Not plugged in".into(), |m| m.1.clone())
 }
 
 /// The close button at the card's top right (Windows). True when clicked.
@@ -1975,7 +1898,6 @@ fn page_addon(p: PageKind) -> Option<&'static poni_core::addons::Addon> {
         PageKind::Focus => &a::FOCUS,
         PageKind::Clipboard => &a::CLIPBOARD,
         PageKind::Screentime => &a::SCREEN_TIME,
-        PageKind::Notes => &a::MEETING_NOTES,
         PageKind::Script => &a::SCRIPT_READER,
         PageKind::Prayer => &a::PRAYER_TIMES,
         PageKind::Notifications => &a::NOTIFICATIONS,
@@ -2382,10 +2304,8 @@ mod tests {
                 match it.key {
                     // Start with Windows waits for its reading; the buttons open things.
                     Key::Autostart => assert!(st.cmds.is_empty()),
-                    Key::SettingsFile | Key::DataFolder | Key::ReleaseNotes | Key::LyricsCredit | Key::NotesGetKey | Key::NotesFolder => assert!(opens, "{:?}", it.key),
-                    Key::NotesKey => assert!(st.cmds.iter().any(|c| matches!(c, Command::Notes(_)))),
+                    Key::SettingsFile | Key::DataFolder | Key::ReleaseNotes | Key::LyricsCredit => assert!(opens, "{:?}", it.key),
                     Key::NotifyAccess => assert!(st.cmds.iter().any(|c| matches!(c, Command::Notify(_)))),
-                    Key::NotesMic => assert!(st.cmds.contains(&Command::PickMic)),
                     Key::AutoLockApps => assert!(st.cmds.contains(&Command::PickLockApps)),
                     Key::LockKey => assert!(st.cmds.contains(&Command::PickLockKey)),
                     Key::StartPage => assert!(st.cmds.contains(&Command::PickStartPage)),
@@ -2501,7 +2421,7 @@ mod tests {
         let mut st = state();
         st.notify_can = true;
         let listed = tab_rows(&st);
-        for p in [PageKind::Media, PageKind::Today, PageKind::Shelf, PageKind::Tasks, PageKind::Focus, PageKind::Notes] {
+        for p in [PageKind::Media, PageKind::Today, PageKind::Shelf, PageKind::Tasks, PageKind::Focus] {
             assert!(listed.contains(&p), "{p:?}");
         }
         assert!(!listed.contains(&PageKind::Notifications), "set up in Settings > Notifications");

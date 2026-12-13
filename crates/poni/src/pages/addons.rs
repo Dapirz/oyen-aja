@@ -76,7 +76,6 @@ fn icon(a: &Addon) -> Icon {
         "tasks" => Icon::ListChecks,
         "focus" => Icon::Timer,
         "notifications" => Icon::Bell,
-        "notes" => Icon::Notes,
         "ping" => Icon::Signal,
         "netspeed" => Icon::UpDown,
         _ => Icon::Addons,

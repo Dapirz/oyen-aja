@@ -16,7 +16,7 @@ It is not Oyenza Studio and is not made by its authors. It doesn't use Oyenza's 
 - **Today.** A month's calendar with Indonesia's national holidays and the countdown to the next ones, your own events (once or repeating) and tasks due on a day, with reminders on the island.
 - **Notifications** from every app (or the ones you pick) on the island, with the sender's picture, in place of Windows' own pop-ups; the latest ones behind a bell. Windows lets only an app with a package identity read them: see [Notifications](#notifications).
 - **Shelf.** Drop files on the island to keep them close, then drag them out again.
-- **Add-ons**, each with its switch: Tasks, Focus and Notifications (on until switched off), Clipboard history, Screen time, Meeting notes (records a call, then Gemini writes the notes and the transcript, with your own API key), the Script reader, Prayer times and Japanese readings. Off, a feature doesn't run.
+- **Add-ons**, each with its switch: Tasks, Focus and Notifications (on until switched off), Clipboard history, Screen time, the Script reader, Prayer times and Japanese readings. Off, a feature doesn't run.
 - **Settings** you can search, and a backup of your settings and data to take to another PC.
 
 ## Your data stays on your computer
