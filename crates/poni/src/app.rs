@@ -2368,6 +2368,15 @@ impl App {
                 }
             }
             AppEvent::InUse { device, any } => {
+                // From a watcher the app has let go of: stale, its state was
+                // already reset.
+                let watched = match device {
+                    services::camera::Device::Camera => self.camera.is_some(),
+                    services::camera::Device::Microphone => self.mic_watch.is_some(),
+                };
+                if !watched {
+                    return;
+                }
                 let was = match device {
                     services::camera::Device::Camera => std::mem::replace(&mut self.st.camera_in_use, any),
                     services::camera::Device::Microphone => std::mem::replace(&mut self.st.mic_in_use, any),

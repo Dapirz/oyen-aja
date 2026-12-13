@@ -85,7 +85,7 @@ impl Camera {
                     crate::pwarn!("camera: no COM for the {device:?} watcher ({hr:?})");
                     return;
                 }
-                let tracker = Tracker::new(sink, device);
+                let tracker = Tracker::new(sink, device, theirs.clone());
                 let done = match device {
                     Device::Camera => watch_camera(tracker, stop),
                     Device::Microphone => watch_mic(tracker, stop),
@@ -126,6 +126,8 @@ struct Tracker {
     device: Device,
     using: Mutex<BTreeSet<u32>>,
     since: Instant,
+    /// Set once the app dropped the watcher: nothing is sent after that.
+    stop: Arc<StopEvent>,
 }
 
 /// What already uses the device when the watcher starts is the start, not
@@ -133,11 +135,16 @@ struct Tracker {
 const SETTLING: Duration = Duration::from_millis(1500);
 
 impl Tracker {
-    fn new(sink: EventSink, device: Device) -> Self {
-        Tracker { sink, device, using: Mutex::new(BTreeSet::new()), since: Instant::now() }
+    fn new(sink: EventSink, device: Device, stop: Arc<StopEvent>) -> Self {
+        Tracker { sink, device, using: Mutex::new(BTreeSet::new()), since: Instant::now(), stop }
     }
 
     fn update(&self, now: BTreeSet<u32>) {
+        // The watcher is gone and the app has already set its state: a late
+        // "in use" from this thread would leave the dot on.
+        if unsafe { WaitForSingleObject(self.stop.handle(), 0) } == WAIT_OBJECT_0 {
+            return;
+        }
         let mut using = self.using.lock().unwrap_or_else(|e| e.into_inner());
         if *using == now {
             return;
