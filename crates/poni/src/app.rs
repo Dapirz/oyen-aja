@@ -543,6 +543,9 @@ pub struct App {
     auto_unlocked: bool,
     /// The combination registered for the lock shortcut, if any.
     lock_hotkey: Option<LockKey>,
+    /// Registering it failed (taken by another app) and was logged; the
+    /// next failure of a retry stays quiet.
+    lock_hotkey_failed: bool,
     /// Who uses the microphone, watched while the privacy dot is on.
     mic_watch: Option<services::camera::Camera>,
     /// Looks left for a language switch after its keys.
@@ -817,6 +820,7 @@ impl App {
             front_key: String::new(),
             auto_unlocked: false,
             lock_hotkey: None,
+            lock_hotkey_failed: false,
             language_looks: 0,
             osd_looks: 0,
             agenda_done: 0,
@@ -1696,6 +1700,7 @@ impl App {
     /// Open the Settings window on `section` (General when it opens), or
     /// bring it forward, on that section when one is given.
     fn open_settings_window(&mut self, section: Option<Section>, deferred: &mut Vec<Deferred>) {
+        self.retry_lock_hotkey();
         match self.settings_win.as_mut() {
             Some(w) => {
                 if let Some(s) = section {
@@ -2709,6 +2714,7 @@ impl App {
     fn expand(&mut self) {
         if !self.expanded {
             self.expanded = true;
+            self.retry_lock_hotkey();
             self.st.ui.ping_graph = false;
             self.cancel_hover();
             if self.st.page == PageKind::Notifications {
@@ -2929,6 +2935,9 @@ impl App {
     /// The lock combination is Hihu's while Settings > Island says so.
     fn sync_lock_hotkey(&mut self) {
         let want = self.st.settings.lock_shortcut.then_some(self.st.settings.lock_key);
+        if want.is_none() {
+            self.lock_hotkey_failed = false;
+        }
         if want == self.lock_hotkey {
             return;
         }
@@ -2942,10 +2951,28 @@ impl App {
                     mods |= MOD_SHIFT;
                 }
                 match RegisterHotKey(self.helper, HOTKEY_LOCK, mods, k.vk()) {
-                    Ok(()) => self.lock_hotkey = Some(k),
-                    Err(e) => pwarn!("lock: {} is taken by another app ({e})", k.label()),
+                    Ok(()) => {
+                        self.lock_hotkey = Some(k);
+                        if std::mem::take(&mut self.lock_hotkey_failed) {
+                            pinfo!("lock: {} is Hihu's now", k.label());
+                        }
+                    }
+                    Err(e) => {
+                        if !std::mem::replace(&mut self.lock_hotkey_failed, true) {
+                            pwarn!("lock: {} is taken by another app ({e})", k.label());
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    /// Another try for the lock combination when it was taken at start: at
+    /// moments that happen anyway (the island opens, Settings opens), never
+    /// on a timer.
+    fn retry_lock_hotkey(&mut self) {
+        if self.st.settings.lock_shortcut && self.lock_hotkey.is_none() && self.selftest.is_none() {
+            self.sync_lock_hotkey();
         }
     }
 
