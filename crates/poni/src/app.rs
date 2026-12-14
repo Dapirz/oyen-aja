@@ -2466,7 +2466,14 @@ impl App {
                                 SetTimer(self.hwnd, TIMER_MEDIA_WAIT, MEDIA_WAIT_MS, None);
                             }
                         }
-                        self.media_wait = Some((s.clone(), since));
+                        // A repeat of the same track (new metadata, a seek) keeps the art
+                        // already sent for it: the worker sends it only once.
+                        let mut s = s.clone();
+                        if let Some((w, _)) = self.media_wait.as_ref().filter(|(w, _)| w.track_key == s.track_key && s.art.is_none()) {
+                            s.art = w.art.clone();
+                            s.art_color = w.art_color;
+                        }
+                        self.media_wait = Some((s, since));
                         return;
                     }
                 }
