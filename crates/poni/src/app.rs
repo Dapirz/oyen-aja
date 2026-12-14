@@ -79,6 +79,9 @@ const OSD_LOOKS: u8 = 8;
 /// due (at most 6 hours ahead, then set again), only while there's one.
 const TIMER_AGENDA: usize = 14;
 const AGENDA_MAX_WAIT_MS: i64 = 6 * 3600 * 1000;
+/// Clipboard history: one-shot, set for when the first unpinned copy
+/// expires (at most 6 hours ahead, then set again), only while there is one.
+const TIMER_CLIP_EXPIRE: usize = 16;
 /// Clipboard saves: one write at a time, and the newest request wins.
 static CLIP_WRITE: Mutex<()> = Mutex::new(());
 static CLIP_LATEST: AtomicU64 = AtomicU64::new(0);
@@ -1958,6 +1961,12 @@ impl App {
                 }
             }
             TIMER_SCREEN => self.screen_check(),
+            TIMER_CLIP_EXPIRE => {
+                self.st.unix = clock::unix_now();
+                self.st.clip.prune(self.st.unix, self.st.settings.clipboard_keep_s);
+                self.clip_schedule();
+                self.request_frame();
+            }
             TIMER_AGENDA => {
                 unsafe {
                     let _ = KillTimer(self.hwnd, TIMER_AGENDA);
@@ -2219,6 +2228,7 @@ impl App {
         }
         if before.clipboard_keep_s != self.st.settings.clipboard_keep_s {
             self.st.clip.prune(self.st.unix, self.st.settings.clipboard_keep_s);
+            self.clip_schedule();
         }
         // Focus switched off: no timer keeps running without its page.
         let focus_id = poni_core::addons::FOCUS.id;
@@ -3523,6 +3533,7 @@ impl App {
         self.st.clip = poni_core::cliphist::ClipHistory::from_items(items, s.clipboard_max as usize);
         self.st.clip.prune(self.st.unix, s.clipboard_keep_s);
         self.clip_saved = self.st.clip.rev();
+        self.clip_schedule();
         if self.clip_listener.is_none() {
             self.clip_listener = match services::clipboard::ClipboardHistory::start(self.sink.clone(), true) {
                 Ok(l) => {
@@ -3548,6 +3559,9 @@ impl App {
         self.clip_saved = self.st.clip.rev();
         self.st.ui.clip_flash = None;
         self.st.ui.clip_scroll = 0.0;
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_CLIP_EXPIRE);
+        }
         // A save still in flight must not bring the file back: it is no
         // longer the latest, and the delete waits for any write in progress.
         CLIP_LATEST.fetch_add(1, Ordering::SeqCst);
@@ -3559,6 +3573,23 @@ impl App {
         }
     }
 
+    /// Set the one-shot timer for the moment the first unpinned copy
+    /// expires (at most 6 hours ahead, then set again), only while the
+    /// add-on is on and copies are kept for a time.
+    fn clip_schedule(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_CLIP_EXPIRE);
+        }
+        if !self.st.clipboard_on() || self.selftest.is_some() {
+            return;
+        }
+        let Some(at) = self.st.clip.next_expiry(self.st.settings.clipboard_keep_s) else { return };
+        let wait_ms = (at - clock::unix_now() + 1) * 1000;
+        unsafe {
+            SetTimer(self.hwnd, TIMER_CLIP_EXPIRE, wait_ms.clamp(1000, AGENDA_MAX_WAIT_MS) as u32, None);
+        }
+    }
+
     /// Save the history (sealed) when it changed since the last save, off
     /// the UI thread. Each frame; a write only after a copy, a pin, a removal.
     fn save_clipboard_if_changed(&mut self) {
@@ -3566,6 +3597,7 @@ impl App {
             return;
         }
         self.clip_saved = self.st.clip.rev();
+        self.clip_schedule();
         let Ok(json) = serde_json::to_string(&self.st.clip.items()) else { return };
         let path = paths::clipboard_path();
         // One save at a time, newest snapshot wins: a save that is no longer

@@ -87,6 +87,13 @@ impl ClipHistory {
         gone
     }
 
+    /// The unix time the first unpinned copy expires (the moment `prune`
+    /// would drop it); None when copies are kept for good or none can expire.
+    pub fn next_expiry(&self, keep_s: Option<u32>) -> Option<i64> {
+        let keep = i64::from(keep_s?);
+        self.items.iter().filter(|it| !it.pinned).map(|it| it.at_unix + keep + 1).min()
+    }
+
     /// Record a copy. Blank text is ignored; a repeat moves to the front.
     pub fn push(&mut self, text: &str, now_unix: i64) -> bool {
         if text.trim().is_empty() {
@@ -183,6 +190,25 @@ pub fn preview(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_expiry_is_the_earliest_unpinned() {
+        let mut h = ClipHistory::new(5);
+        assert_eq!(h.next_expiry(Some(60)), None);
+        h.push("a", 100);
+        h.push("b", 200);
+        assert_eq!(h.next_expiry(None), None);
+        assert_eq!(h.next_expiry(Some(60)), Some(161));
+        // Pinned copies never expire: pin "a" and only "b" counts.
+        h.toggle_pin(1);
+        assert_eq!(h.next_expiry(Some(60)), Some(261));
+        h.toggle_pin(0);
+        assert_eq!(h.next_expiry(Some(60)), None);
+        // The moment it names is the moment prune drops the copy.
+        h.toggle_pin(0);
+        assert!(!h.clone().prune(260, Some(60)));
+        assert!(h.clone().prune(261, Some(60)));
+    }
 
     #[test]
     fn push_dedupes_and_caps() {
