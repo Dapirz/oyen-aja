@@ -4964,6 +4964,12 @@ impl App {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_AGENDA);
         }
+        // A reminder whose minute has passed doesn't fire late (an event
+        // added for 09:00 at 10:00, an import, an old repeating start date):
+        // the one due this very minute still does. A timer that fires late
+        // after sleep goes straight to agenda_remind and keeps its catch-up.
+        self.st.local = clock::local_shown();
+        self.agenda_done = self.agenda_done.max(self.local_minute() - 1);
         let next = poni_core::agenda::next_reminder(&self.st.store.agenda, &self.st.store.tasks, self.agenda_done);
         let snoozed = self.snoozed.iter().map(|s| s.0).min();
         let Some(at) = next.into_iter().chain(snoozed).min() else { return };
