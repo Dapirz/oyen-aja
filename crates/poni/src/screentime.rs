@@ -112,10 +112,15 @@ impl Tracker {
         added
     }
 
-    /// What's in front now, as the hook would say.
+    /// What should count after a look at the front window (the minute's cut,
+    /// a return from the lock): like [`Tracker::switch`], one of Hihu's own
+    /// windows in front (Settings, a click on the island) leaves the app
+    /// before it counting, and only the desktop or nothing counts for none.
     pub fn foreground(&mut self, own_pid: u32) -> Option<Front> {
         let hwnd = unsafe { GetForegroundWindow() };
-        self.front_of(hwnd, own_pid)
+        let front = self.front_of(hwnd, own_pid);
+        let own = front.is_none() && !hwnd.is_invalid() && pid_of(hwnd) == Some(own_pid);
+        keep_on_own(front, own, self.cur.as_ref().map(|s| &s.front))
     }
 
     fn front_of(&mut self, hwnd: HWND, own_pid: u32) -> Option<Front> {
@@ -136,6 +141,15 @@ impl Tracker {
         let key = file_name(&path).to_lowercase();
         let name = self.names.entry(path.clone()).or_insert_with(|| description(&path).unwrap_or_else(|| stem(&path))).clone();
         Some(Front { key, name, path })
+    }
+}
+
+/// `front` as seen, or the app counting now when the window in front is
+/// Hihu's own (`own`).
+fn keep_on_own(front: Option<Front>, own: bool, current: Option<&Front>) -> Option<Front> {
+    match front {
+        None if own => current.cloned(),
+        other => other,
     }
 }
 
@@ -332,6 +346,17 @@ fn description(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hihus_own_window_keeps_the_app_before_it() {
+        let chrome = Front { key: "chrome.exe".into(), name: "Google Chrome".into(), path: "C:\\chrome.exe".into() };
+        let code = Front { key: "code.exe".into(), name: "Code".into(), path: "C:\\code.exe".into() };
+        assert_eq!(keep_on_own(None, true, Some(&chrome)), Some(chrome.clone()));
+        // The desktop (not Hihu's) counts for nothing.
+        assert_eq!(keep_on_own(None, false, Some(&chrome)), None);
+        assert_eq!(keep_on_own(None, true, None), None);
+        assert_eq!(keep_on_own(Some(code.clone()), false, Some(&chrome)), Some(code));
+    }
 
     #[test]
     fn a_stretch_goes_to_its_app_when_it_ends() {
