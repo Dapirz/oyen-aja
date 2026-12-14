@@ -2161,6 +2161,27 @@ impl App {
         }
     }
 
+    /// The player reported the song's length after the lyrics were asked for
+    /// (it said 0 first): the LRCLIB timing check ran without it, so synced
+    /// lyrics may be showing for a different recording. Ask once more per
+    /// track; the entry is cached, so this is a read, and a "Wrong lyrics?"
+    /// pick stays what it is. Apple Music and unsynced lyrics need no check.
+    fn lyrics_length_came(&mut self) {
+        if !self.st.settings.lyrics || self.session_locked || self.display_off {
+            return;
+        }
+        let Some(m) = self.st.media.clone() else { return };
+        let l = &self.st.lyrics;
+        let synced = l.lyrics.as_ref().is_some_and(|x| x.synced);
+        if l.track_key != m.track_key || l.status != LyricsStatus::Found || l.source != crate::services::lyrics::SOURCE || !synced || l.dur_rechecked {
+            return;
+        }
+        if let Some(svc) = self.services.as_ref() {
+            self.st.lyrics.dur_rechecked = true;
+            svc.request_lyrics(&m);
+        }
+    }
+
     /// Look up the current track's lyrics again (the sources changed).
     fn refetch_lyrics(&mut self) {
         if !self.st.settings.lyrics {
@@ -2533,10 +2554,15 @@ impl App {
                 }
             }
             AppEvent::MediaTimeline { track_key, timeline } => {
+                let mut length_came = false;
                 if let Some(m) = self.st.media.as_mut() {
                     if m.track_key == track_key {
+                        length_came = !m.timeline.has_duration() && timeline.has_duration();
                         m.timeline = timeline;
                     }
+                }
+                if length_came {
+                    self.lyrics_length_came();
                 }
                 // The session waiting to take over keeps its own copy up to date.
                 if let Some((w, _)) = self.media_wait.as_mut() {

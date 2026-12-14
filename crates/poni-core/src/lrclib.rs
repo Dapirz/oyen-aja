@@ -504,17 +504,30 @@ fn find_marker(title: &str, marker: &str) -> Option<usize> {
     None
 }
 
-/// Stable file-name-safe cache key for a query.
-pub fn cache_key(q: &TrackQuery) -> String {
-    // FNV-1a 64-bit over the folded fields.
+/// FNV-1a 64-bit over the parts, as a file-name-safe string.
+fn fnv_key(parts: &[String]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for part in [fold(&q.artist), fold(&q.title), q.duration_s.to_string()] {
+    for part in parts {
         for b in part.bytes().chain(std::iter::once(0u8)) {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
         }
     }
     format!("{h:016x}")
+}
+
+/// Stable file-name-safe cache key for a song: artist and title, folded.
+/// The length is left out on purpose: players report 0 s before they know
+/// it, or a second off, and the song's cached lyrics (and a "Wrong lyrics?"
+/// pick) must stay the same file. The length only scores and checks copies.
+pub fn cache_key(q: &TrackQuery) -> String {
+    fnv_key(&[fold(&q.artist), fold(&q.title)])
+}
+
+/// The key older versions used, with the whole seconds of the length. Only
+/// for finding files written back then (see `cache_key`).
+pub fn legacy_cache_key(q: &TrackQuery) -> String {
+    fnv_key(&[fold(&q.artist), fold(&q.title), q.duration_s.to_string()])
 }
 
 #[cfg(test)]
@@ -812,5 +825,17 @@ mod tests {
         let b = cache_key(&q("paper boats!", "the lanterns", "y", 201));
         assert_eq!(a, b);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn cache_key_ignores_the_length_but_the_old_one_does_not() {
+        let (a, b, zero) = (q("Paper Boats", "The Lanterns", "x", 201), q("Paper Boats", "The Lanterns", "x", 202), q("Paper Boats", "The Lanterns", "x", 0));
+        assert_eq!(cache_key(&a), cache_key(&b));
+        assert_eq!(cache_key(&a), cache_key(&zero));
+        assert_ne!(cache_key(&a), cache_key(&q("Paper Boats", "Other Band", "x", 201)));
+        assert_ne!(cache_key(&a), legacy_cache_key(&a));
+        assert_ne!(legacy_cache_key(&a), legacy_cache_key(&b));
+        assert_ne!(legacy_cache_key(&a), legacy_cache_key(&zero));
+        assert_eq!(legacy_cache_key(&a), legacy_cache_key(&q("paper boats!", "the lanterns", "y", 201)));
     }
 }

@@ -48,7 +48,7 @@ use pure::{duration_secs, is_fresh, lyrics_for, prune_victims, retry_delay, usab
 
 // LRCLIB asks apps to say who they are.
 const USER_AGENT: &str = concat!("HihuIsland/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Dapirz/oyen-aja)");
-const SOURCE: &str = "LRCLIB";
+pub const SOURCE: &str = "LRCLIB";
 const APPLE_SOURCE: &str = "Apple Music";
 /// Minimum gap between two requests to LRCLIB.
 const MIN_GAP: Duration = Duration::from_secs(1);
@@ -363,8 +363,7 @@ impl Worker {
     /// Apple Music's synced lyrics; `Ok(None)` hands the song to LRCLIB.
     fn lookup_apple(&mut self, job: &Job, q: &TrackQuery) -> Result<Option<LyricsResult>, Halt> {
         let key = format!("am-{}", lrclib::cache_key(q));
-        let path = self.cache_dir.join(format!("{key}.json"));
-        let cached = read_cache(&path);
+        let (path, cached) = read_cache_for(&self.cache_dir, "am-", q);
         if let Some(entry) = &cached {
             if is_fresh(entry, crate::clock::unix_now()) {
                 return Ok(entry.record.as_ref().map(|r| to_result(Some(r), job, APPLE_SOURCE)));
@@ -402,8 +401,7 @@ impl Worker {
 
     fn lookup_lrclib(&mut self, job: &Job, q: &TrackQuery) -> Result<LyricsResult, Halt> {
         let key = lrclib::cache_key(q);
-        let path = self.cache_dir.join(format!("{key}.json"));
-        let cached = read_cache(&path);
+        let (path, cached) = read_cache_for(&self.cache_dir, "", q);
         if let Some(entry) = &cached {
             if is_fresh(entry, crate::clock::unix_now()) {
                 return Ok(to_result(entry.record.as_ref(), job, SOURCE));
@@ -429,12 +427,12 @@ impl Worker {
                         "plain"
                     }
                 );
-                self.store(&path, &CacheEntry::new(Some(record.clone()), crate::clock::unix_now()));
+                self.store(&path, &CacheEntry { tried, ..CacheEntry::new(Some(record.clone()), crate::clock::unix_now()) });
                 Ok(to_result(Some(&record), job, SOURCE))
             }
             Ok(Fetched::Missing) => {
                 crate::pinfo!("lyrics {key}: not on LRCLIB");
-                self.store(&path, &CacheEntry::new(None, crate::clock::unix_now()));
+                self.store(&path, &CacheEntry { tried, ..CacheEntry::new(None, crate::clock::unix_now()) });
                 Ok(LyricsResult::NotFound)
             }
             Err(Halt::Failed { msg, retry_at }) => match cached.as_ref().and_then(|e| e.record.as_ref()) {
@@ -455,8 +453,7 @@ impl Worker {
             return Ok(LyricsResult::Kept(OTHER_NONE.into()));
         }
         let key = lrclib::cache_key(&q);
-        let path = self.cache_dir.join(format!("{key}.json"));
-        let cached = read_cache(&path);
+        let (path, cached) = read_cache_for(&self.cache_dir, "", &q);
         let current = cached.as_ref().and_then(|e| e.record.as_ref()).map_or(0, |r| r.id);
         let tried = cached.as_ref().map(|e| e.tried.clone()).unwrap_or_default();
         let mut searches = vec![q.clone()];
@@ -717,6 +714,26 @@ fn read_cache(path: &Path) -> Option<CacheEntry> {
             None
         }
     }
+}
+
+/// The cache file of a song (`prefix` is "" or "am-") and what it holds.
+/// A file under the name older versions gave it (the key then included the
+/// song's length in seconds) is renamed to the new one the first time it is
+/// found, with its `tried` list and pick.
+fn read_cache_for(dir: &Path, prefix: &str, q: &TrackQuery) -> (PathBuf, Option<CacheEntry>) {
+    let path = dir.join(format!("{prefix}{}.json", lrclib::cache_key(q)));
+    if let Some(entry) = read_cache(&path) {
+        return (path, Some(entry));
+    }
+    if path.exists() {
+        return (path, None);
+    }
+    let old = dir.join(format!("{prefix}{}.json", lrclib::legacy_cache_key(q)));
+    if fs::rename(&old, &path).is_ok() {
+        let entry = read_cache(&path);
+        return (path, entry);
+    }
+    (path, None)
 }
 
 /// A hit counts as use: bump the file's modified time so `prune_cache`
@@ -1085,5 +1102,49 @@ mod trouble_tests {
         for msg in ["LRCLIB error 404", "LRCLIB error 429", "LRCLIB error", "Unexpected reply from LRCLIB", "Lyrics are unavailable", ""] {
             assert!(!lrclib_trouble(msg), "{msg}");
         }
+    }
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    use super::*;
+
+    fn q(d: u32) -> TrackQuery {
+        TrackQuery { title: "Paper Boats".into(), artist: "The Lanterns".into(), album: String::new(), duration_s: d }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hihu-lyrics-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_old_duration_named_file_moves_to_the_new_name_with_its_picks() {
+        let dir = scratch("old");
+        let old = dir.join(format!("{}.json", lrclib::legacy_cache_key(&q(213))));
+        let entry = CacheEntry { tried: vec![7, 9], ..CacheEntry::new(None, 100) };
+        write_cache(&old, &entry);
+        // Asked with the length it was saved under: found, and renamed.
+        let (path, found) = read_cache_for(&dir, "", &q(213));
+        assert_eq!(path, dir.join(format!("{}.json", lrclib::cache_key(&q(0)))));
+        assert_eq!(found.unwrap().tried, vec![7, 9]);
+        assert!(!old.exists());
+        assert!(path.exists());
+        // Next time it is simply there, whatever the length (also none).
+        assert!(read_cache_for(&dir, "", &q(0)).1.is_some());
+        assert_eq!(read_cache_for(&dir, "", &q(214)).1.unwrap().tried, vec![7, 9]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prefix_and_a_missing_file_are_kept_apart() {
+        let dir = scratch("prefix");
+        let old = dir.join(format!("am-{}.json", lrclib::legacy_cache_key(&q(213))));
+        write_cache(&old, &CacheEntry::new(None, 100));
+        assert!(read_cache_for(&dir, "", &q(213)).1.is_none());
+        assert!(read_cache_for(&dir, "am-", &q(213)).1.is_some());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

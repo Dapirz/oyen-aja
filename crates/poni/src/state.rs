@@ -99,6 +99,9 @@ pub struct LyricsState {
     /// Where the Music page's "Wrong lyrics?" stands: "" ready, else what to
     /// show in its place ("Looking…", "No other copy").
     pub other_note: String,
+    /// The song was looked up again once its length arrived (it was asked
+    /// for before the player reported one); not done twice per track.
+    pub dur_rechecked: bool,
 }
 
 impl Default for LyricsState {
@@ -111,6 +114,7 @@ impl Default for LyricsState {
             ruby: Vec::new(),
             wants_ja_readings: false,
             other_note: String::new(),
+            dur_rechecked: false,
         }
     }
 }
