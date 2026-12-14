@@ -1635,6 +1635,9 @@ impl App {
                 }
                 if let Some(on) = services::power::display_state_change(wp, lp) {
                     self.display_off = !on;
+                    if on {
+                        services::keys::reinstall();
+                    }
                     self.screen_presence();
                 }
                 let p = services::power::query();
@@ -1645,7 +1648,10 @@ impl App {
             WM_WTSSESSION_CHANGE_ => {
                 match wp.0 {
                     WTS_SESSION_LOCK_ => self.session_locked = true,
-                    WTS_SESSION_UNLOCK_ => self.session_locked = false,
+                    WTS_SESSION_UNLOCK_ => {
+                        self.session_locked = false;
+                        services::keys::reinstall();
+                    }
                     _ => {}
                 }
                 self.screen_presence();

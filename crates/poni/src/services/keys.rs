@@ -47,6 +47,7 @@ pub fn set(hwnd: HWND, volume: bool, locks: bool, language: bool) {
     let want = volume || locks || language;
     let have = HOOK.load(Ordering::SeqCst) != 0;
     if want && !have {
+        HELD.store(0, Ordering::SeqCst);
         match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) } {
             Ok(h) => {
                 HOOK.store(h.0 as isize, Ordering::SeqCst);
@@ -60,6 +61,25 @@ pub fn set(hwnd: HWND, volume: bool, locks: bool, language: bool) {
             let _ = UnhookWindowsHookEx(HHOOK(h as *mut _));
         }
         crate::pinfo!("keys: stopped listening");
+    }
+}
+
+/// Puts the hook back. Windows drops a low-level hook without a word when
+/// one call outlasts its time limit (the UI thread stalled), and `HOOK`
+/// would still say it's there. Called when the person comes back (unlock,
+/// display on), not on a timer. Does nothing while no key is wanted.
+pub fn reinstall() {
+    let h = HOOK.swap(0, Ordering::SeqCst);
+    if h == 0 {
+        return;
+    }
+    unsafe {
+        let _ = UnhookWindowsHookEx(HHOOK(h as *mut _));
+    }
+    HELD.store(0, Ordering::SeqCst);
+    match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) } {
+        Ok(h) => HOOK.store(h.0 as isize, Ordering::SeqCst),
+        Err(e) => crate::pwarn!("keys: no keyboard hook ({e})"),
     }
 }
 
