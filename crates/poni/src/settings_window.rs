@@ -784,7 +784,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     item(
                         Key::BackupImport,
                         "Import",
-                        Some("The newest backup in the folder takes the place of all of it"),
+                        Some("The newest backup takes the place of all of it; what was there is kept as \"Hihu before import\""),
                         Ctl::Button(if st.now < st.ui.import_armed_until { "Replace now" } else { "Import" }),
                     ),
                     item(Key::BackupFolder, "Backups folder", Some("Documents \u{203a} Hihu Island \u{203a} Backups"), Ctl::Button("Open")),

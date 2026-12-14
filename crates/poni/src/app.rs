@@ -91,6 +91,8 @@ static SCREEN_LATEST: AtomicU64 = AtomicU64::new(0);
 /// Another app's media while a song plays: one-shot, set when it comes and
 /// gone when either one goes.
 const TIMER_MEDIA_WAIT: usize = 15;
+/// Name start of the file Import writes of what it replaces.
+const BEFORE_IMPORT: &str = "Hihu before import";
 const MEDIA_WAIT_MS: u32 = 5000;
 /// A reminder's "10 min".
 const SNOOZE_MIN: i64 = 10;
@@ -3272,11 +3274,19 @@ impl App {
     /// folder takes the place of the settings and the data. Newest by when
     /// it was written, not by name, and a JSON file that isn't a backup (or
     /// can't be read) is passed over for the next one (audit H2).
+    ///
+    /// What was there is written first as "Hihu before import ….json", which
+    /// Import never picks itself, so pressing it again doesn't undo itself
+    /// and the file stays to be moved back by hand. Files over 8 MB aren't
+    /// backups and are passed over.
     fn backup_import(&mut self) {
+        const MAX_BACKUP: u64 = 8 << 20;
         let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(paths::backups_dir())
             .map(|r| {
                 r.flatten()
                     .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("json")))
+                    .filter(|e| !e.file_name().to_string_lossy().starts_with(BEFORE_IMPORT))
+                    .filter(|e| e.metadata().is_ok_and(|m| m.len() <= MAX_BACKUP))
                     .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
                     .collect()
             })
@@ -3298,6 +3308,19 @@ impl App {
             None if files.is_empty() => "No backup in the folder yet".to_string(),
             None => why.unwrap_or("That file isn't a Hihu backup").to_string(),
             Some((p, b)) => {
+                let dir = paths::backups_dir();
+                // What's there now, kept aside before it's replaced.
+                let t = self.st.local;
+                let name = format!("{BEFORE_IMPORT} {:04}-{:02}-{:02} {:02}{:02}.json", t.year, t.month, t.day, t.hour, t.minute);
+                let tmp = dir.join(format!("{name}.tmp"));
+                let kept = poni_core::backup::make(&self.st.settings, &self.st.store, self.st.unix)
+                    .map_err(std::io::Error::other)
+                    .and_then(|text| std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, text)))
+                    .and_then(|_| poni_core::names::place(&tmp, &dir, &name, &[]));
+                if let Err(e) = &kept {
+                    let _ = std::fs::remove_file(&tmp);
+                    pwarn!("backup: can't keep what's there first ({e})");
+                }
                 let before = self.st.settings.clone();
                 self.st.settings = b.settings;
                 self.st.store = b.store;
@@ -3305,8 +3328,19 @@ impl App {
                 self.save_settings();
                 self.save_now();
                 self.agenda_schedule();
-                pinfo!("backup: put back");
-                format!("Put back from {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                let from = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !self.store_writable {
+                    // data.json couldn't be read at start: the tasks and events
+                    // came back only for this run.
+                    pwarn!("backup: put back, but data.json can't be saved");
+                    format!("Put back from {from}, but the data couldn't be saved")
+                } else if kept.is_err() {
+                    pinfo!("backup: put back, nothing kept aside");
+                    format!("Put back from {from} (the old data couldn't be kept aside)")
+                } else {
+                    pinfo!("backup: put back");
+                    format!("Put back from {from}; the old data is in \"{BEFORE_IMPORT}\"")
+                }
             }
         };
         self.st.ui.backup_note = Some(note);
