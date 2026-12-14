@@ -1483,12 +1483,31 @@ fn draw(ui: &mut Ui, st: &mut AppState, section: Section, frame: Frame, light: b
 pub fn search(st: &AppState, query: &str) -> Vec<Block> {
     let mut out = Vec::new();
     for s in sections(st) {
-        let rows: Vec<Item> = blocks(s, st)
-            .into_iter()
+        let all = blocks(s, st);
+        let rows: Vec<Item> = all
+            .iter()
             .flat_map(|b| match b {
-                Block::Group(_, items) => items,
+                Block::Group(_, items) => items.clone(),
                 _ => Vec::new(),
             })
+            .collect();
+        // The blocks that aren't rows (the themes, the add-ons, the tab
+        // order) match on their own words and show whole.
+        let title_hit = s.title().to_lowercase().contains(query);
+        let whole: Vec<Block> = all
+            .iter()
+            .filter(|b| match b {
+                Block::Themes => THEMES.iter().any(|t| t.1.to_lowercase().contains(query)) || "theme".contains(query),
+                Block::Addons => {
+                    title_hit
+                        || crate::pages::addons::OFFERED.iter().any(|a| a.title.to_lowercase().contains(query) || a.blurb.to_lowercase().contains(query))
+                }
+                Block::TabOrder => {
+                    "tabs in the island tab order".contains(query) || tab_rows(st).iter().any(|p| p.title().to_lowercase().contains(query))
+                }
+                _ => false,
+            })
+            .cloned()
             .collect();
         let own = |it: &Item| it.label.to_lowercase().contains(query) || it.sub.as_deref().is_some_and(|x| x.to_lowercase().contains(query));
         let mut hits: Vec<Item> = rows.iter().filter(|it| own(it)).cloned().collect();
@@ -1498,6 +1517,7 @@ pub fn search(st: &AppState, query: &str) -> Vec<Block> {
         if !hits.is_empty() {
             out.push(Block::Group(Some(s.title()), hits));
         }
+        out.extend(whole);
     }
     if out.is_empty() {
         out.push(Block::Note("No setting matches."));
