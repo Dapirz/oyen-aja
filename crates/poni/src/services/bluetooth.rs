@@ -52,6 +52,11 @@ const GATT_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_TIMEOUT: Duration = Duration::from_millis(1000);
 /// Restarts of an aborted watcher (delay grows linearly).
 const MAX_RESTARTS: u32 = 5;
+/// How long a watcher must have been ready before its earlier failures are
+/// forgotten. Without this, five unrelated hiccups over days of uptime would
+/// give up for good. It is long on purpose: a watcher that dies soon after
+/// getting ready is still the same failure and must count toward giving up.
+const HEALTHY_SPAN: Duration = Duration::from_secs(10 * 60);
 const RESTART_DELAY: Duration = Duration::from_secs(5);
 
 /// DEVPKEY_Bluetooth_Battery (byte, 0..=100), set on the device's PnP nodes.
@@ -395,6 +400,19 @@ struct Slot {
     level: usize,
     restarts: u32,
     restart_at: Option<Instant>,
+    /// When the current watcher finished enumerating.
+    ready_at: Option<Instant>,
+}
+
+impl Slot {
+    /// A watcher that stayed ready for `HEALTHY_SPAN` has earned a clean
+    /// slate; call when it stops, before scheduling the restart.
+    fn forget_if_healthy(&mut self, now: Instant) {
+        if self.ready_at.is_some_and(|at| now.saturating_duration_since(at) >= HEALTHY_SPAN) {
+            self.restarts = 0;
+        }
+        self.ready_at = None;
+    }
 }
 
 struct Worker {
@@ -469,6 +487,7 @@ impl Worker {
         let slot = &mut self.slots[kind.index()];
         slot.generation = slot.generation.wrapping_add(1);
         slot.enumerated = false;
+        slot.ready_at = None;
         let aqs = match kind.selector() {
             Ok(aqs) => aqs,
             Err(e) => {
@@ -516,6 +535,7 @@ impl Worker {
             Msg::Enumerated { gen, kind } => {
                 if self.live(kind, gen).is_some() {
                     self.slots[kind.index()].enumerated = true;
+                    self.slots[kind.index()].ready_at = Some(Instant::now());
                     crate::pinfo!("bluetooth: {} watcher ready", kind.label());
                 }
             }
@@ -590,6 +610,7 @@ impl Worker {
             slot.level += 1;
         }
         slot.enumerated = false;
+        slot.forget_if_healthy(Instant::now());
         crate::pwarn!("bluetooth: {} watcher {}", kind.label(), if aborted { "aborted" } else { "stopped" });
 
         // Its endpoints are unknown now; the restart re-learns the connected
@@ -910,6 +931,21 @@ fn paired_only(aqs: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restarts_reset_only_after_a_healthy_span() {
+        let t0 = Instant::now();
+        let mut slot = Slot { restarts: 4, ready_at: Some(t0), ..Slot::default() };
+        slot.forget_if_healthy(t0 + HEALTHY_SPAN - Duration::from_secs(1));
+        assert_eq!(slot.restarts, 4);
+        assert!(slot.ready_at.is_none());
+        slot.ready_at = Some(t0);
+        slot.forget_if_healthy(t0 + HEALTHY_SPAN);
+        assert_eq!(slot.restarts, 0);
+        let mut never_ready = Slot { restarts: 3, ..Slot::default() };
+        never_ready.forget_if_healthy(t0 + HEALTHY_SPAN * 2);
+        assert_eq!(never_ready.restarts, 3);
+    }
 
     fn endpoint(kind: Kind, connected: bool, class_hint: Option<u32>) -> Endpoint {
         Endpoint { id: format!("{kind:?}"), kind, connected, class_hint }
