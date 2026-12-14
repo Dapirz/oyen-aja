@@ -106,7 +106,7 @@ pub fn draw_media(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let art = Rect::new(body.x + PAD, cy - ART / 2.0, ART, ART);
     activities::art_or_icon(ui, st, art, playing);
     let eq = Rect::new(body.right() - PAD - EQ_W, cy - EQ_H / 2.0, EQ_W, EQ_H);
-    activities::equalizer(ui, eq, st.media_accent(), playing, st.now);
+    activities::equalizer(ui, eq, st.media_accent(), playing, !st.power.saver, st.now);
     // The clock (if it shows) and the Ping add-on's time, centred between
     // the art and the bars as one group.
     let slot = Rect::new(art.right() + 8.0, cy - 10.0, (eq.x - art.right() - 16.0).max(0.0), 20.0);

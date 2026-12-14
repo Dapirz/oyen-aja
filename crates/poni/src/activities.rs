@@ -474,7 +474,8 @@ pub fn is_live(m: &Mode, st: &AppState) -> bool {
     }
     let Some(media) = st.media.as_ref() else { return false };
     match m {
-        Mode::Activity(Activity::Media) | Mode::Activity(Activity::MediaTimer) => media.is_playing(),
+        // On battery saver the bars stand still, so no frames are spent on them.
+        Mode::Activity(Activity::Media) | Mode::Activity(Activity::MediaTimer) => media.is_playing() && !st.power.saver,
         _ => false,
     }
 }
@@ -783,14 +784,23 @@ pub fn draw_eyes(ui: &mut Ui, st: &AppState, cx: f32, cy: f32, look: f32) {
     }
 }
 
-/// Little equalizer (4 bars): animated while playing, low and static when paused.
-pub(crate) fn equalizer(ui: &mut Ui, r: Rect, color: Color, playing: bool, t: f64) {
+/// The bars' heights when they stand still on battery saver (as the Pill
+/// theme's `BARS_STILL`), so a frame drawn there isn't caught mid-motion.
+const BARS_STILL: [f32; 4] = [0.45, 0.85, 0.3, 0.65];
+
+/// Little equalizer (4 bars): animated while playing, low and static when
+/// paused; `moving` false (battery saver) holds them still instead.
+pub(crate) fn equalizer(ui: &mut Ui, r: Rect, color: Color, playing: bool, moving: bool, t: f64) {
     let n = 4;
     let gap = 2.5;
     let bw = (r.w - gap * (n as f32 - 1.0)) / n as f32;
     for i in 0..n {
         let phase = t * (5.0 + i as f64 * 1.3) + i as f64 * 1.7;
-        let amp = if playing { 0.35 + 0.65 * (0.5 + 0.5 * phase.sin()) as f32 } else { 0.25 };
+        let amp = match (playing, moving) {
+            (true, true) => 0.35 + 0.65 * (0.5 + 0.5 * phase.sin()) as f32,
+            (true, false) => BARS_STILL[i],
+            _ => 0.25,
+        };
         let h = (r.h * amp).max(3.0);
         let x = r.x + i as f32 * (bw + gap);
         ui.c.fill_rrect(Rect::new(x, r.center().y - h / 2.0, bw, h), bw / 2.0, color);
@@ -870,7 +880,7 @@ pub fn draw_music(ui: &mut Ui, st: &mut AppState, body: Rect, words: bool) {
     let eq = Rect::new(body.right() - 34.0, cy - 8.0, 20.0, 16.0);
     let sings = words && crate::pill::lyric::sings(st);
     let alpha = if sings { 1.0 } else { peek_alpha(st, body.w) };
-    equalizer(ui, eq, st.media_accent(), playing, st.now);
+    equalizer(ui, eq, st.media_accent(), playing, !st.power.saver, st.now);
     if sings {
         use crate::pill::media::{middle, PAUSED_TEXT, TEXT_CLEAR};
         middle(ui, st, body, art.right() + TEXT_CLEAR, eq.x - TEXT_CLEAR, if playing { 1.0 } else { PAUSED_TEXT }, crate::pill::media::SONG_W);
@@ -1391,6 +1401,16 @@ mod tests {
             st.lyrics = LyricsState { track_key: key, status: LyricsStatus::Found, lyrics: Some(parse_lrc(l)), source: "Sample".into(), ..Default::default() };
         }
         st
+    }
+
+    #[test]
+    fn the_bars_rest_on_battery_saver() {
+        let mut st = playing(None);
+        assert!(is_live(&Mode::Activity(Activity::Media), &st));
+        st.power.saver = true;
+        assert!(!is_live(&Mode::Activity(Activity::Media), &st), "no frames for bars that stand still");
+        st.power.saver = false;
+        assert!(is_live(&Mode::Activity(Activity::Media), &st));
     }
 
     #[test]
