@@ -5005,7 +5005,25 @@ impl App {
         let tasks = &self.st.store.tasks;
         let mut due = due;
         due.extend(back.into_iter().filter(|s| s.3.is_none_or(|id| tasks.tasks.iter().any(|t| t.id == id && !t.done))).map(|s| (s.1, s.2, s.3)));
-        for (title, line, task) in due {
+        if due.len() > 1 {
+            // Each notice would replace the one before: only the last would
+            // show, with a chime apiece. One notice instead, with no inline
+            // action (Done and Snooze belong to a single item); a click opens
+            // Today, where each one is.
+            pinfo!("agenda: {} reminders", due.len());
+            let mut titles = String::new();
+            for (i, (title, _, _)) in due.iter().enumerate() {
+                let next = if i == 0 { title.clone() } else { format!("{titles}, {title}") };
+                if i > 0 && next.chars().count() > 36 {
+                    titles.push_str(&format!(" +{} more", due.len() - i));
+                    break;
+                }
+                titles = next;
+            }
+            let line = format!("{} reminders", due.len());
+            self.st.notify(Icon::Calendar, self.st.accent, titles, line, 12.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Today)));
+            self.st.chime();
+        } else if let Some((title, line, task)) = due.into_iter().next() {
             pinfo!("agenda: a reminder");
             self.st.notify(Icon::Calendar, self.st.accent, title, line, 12.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Today)));
             // Done checks the task; 10 min brings it back then.
