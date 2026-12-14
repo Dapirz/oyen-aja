@@ -13,7 +13,7 @@
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, IsIconic, ShowWindow, SM_CXSCREEN, SW_MINIMIZE, SW_RESTORE};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, IsIconic, ShowWindowAsync, SM_CXSCREEN, SW_MINIMIZE, SW_RESTORE};
 
 /// Windows' pop-up host, if there is one now.
 fn host() -> Option<HWND> {
@@ -40,12 +40,13 @@ fn host() -> Option<HWND> {
     found
 }
 
-/// Keep Windows' pop-up minimized (once; the app calls again as needed).
+/// Keep Windows' pop-up minimized (once; posted to explorer's window without
+/// waiting, so a hung explorer can't block Hihu's own thread; the app calls again as needed).
 pub fn hide() {
     if let Some(h) = host() {
         unsafe {
             if !IsIconic(h).as_bool() {
-                let _ = ShowWindow(h, SW_MINIMIZE);
+                let _ = ShowWindowAsync(h, SW_MINIMIZE);
             }
         }
     }
@@ -56,7 +57,7 @@ pub fn restore() {
     if let Some(h) = host() {
         unsafe {
             if IsIconic(h).as_bool() {
-                let _ = ShowWindow(h, SW_RESTORE);
+                let _ = ShowWindowAsync(h, SW_RESTORE);
             }
         }
     }
