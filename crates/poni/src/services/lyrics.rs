@@ -706,7 +706,10 @@ fn read_cache(path: &Path) -> Option<CacheEntry> {
         }
     };
     match serde_json::from_str::<CacheEntry>(&text) {
-        Ok(entry) if entry.v == CacheEntry::VERSION => Some(entry),
+        Ok(entry) if entry.v == CacheEntry::VERSION => {
+            touch(path);
+            Some(entry)
+        }
         Ok(_) => None,
         Err(e) => {
             crate::pwarn!("lyrics cache: dropping unreadable {}: {e}", path.display());
@@ -714,6 +717,13 @@ fn read_cache(path: &Path) -> Option<CacheEntry> {
             None
         }
     }
+}
+
+/// A hit counts as use: bump the file's modified time so `prune_cache`
+/// (oldest first) drops songs nobody plays any more, not the favourites.
+/// Runs on the lyrics worker; errors are ignored.
+fn touch(path: &Path) {
+    let _ = fs::File::options().write(true).open(path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
 }
 
 fn write_cache(path: &Path, entry: &CacheEntry) {
