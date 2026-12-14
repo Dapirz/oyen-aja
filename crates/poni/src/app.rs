@@ -85,6 +85,9 @@ const TIMER_CLIP_EXPIRE: usize = 16;
 /// Clipboard saves: one write at a time, and the newest request wins.
 static CLIP_WRITE: Mutex<()> = Mutex::new(());
 static CLIP_LATEST: AtomicU64 = AtomicU64::new(0);
+/// The same for screentime.json: one write at a time, the newest snapshot wins.
+static SCREEN_WRITE: Mutex<()> = Mutex::new(());
+static SCREEN_LATEST: AtomicU64 = AtomicU64::new(0);
 /// Another app's media while a song plays: one-shot, set when it comes and
 /// gone when either one goes.
 const TIMER_MEDIA_WAIT: usize = 15;
@@ -3324,6 +3327,10 @@ impl App {
         self.st.screen_live = None;
         self.st.screen_icons.clear();
         self.screen_dirty = false;
+        // A save still in flight must not bring the file back: it stands down
+        // (the ticket moved on) and the delete waits for one that's writing.
+        SCREEN_LATEST.fetch_add(1, Ordering::SeqCst);
+        let _turn = SCREEN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = std::fs::remove_file(paths::screentime_path()) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 pwarn!("screen time: couldn't delete the counted days ({e})");
@@ -3512,7 +3519,14 @@ impl App {
             return;
         }
         let usage = self.st.screen.clone();
+        // One write at a time, and only the newest snapshot: an older save
+        // that gets the lock late stands down (like the clipboard's).
+        let ticket = SCREEN_LATEST.fetch_add(1, Ordering::SeqCst) + 1;
         let save = move || {
+            let _turn = SCREEN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            if SCREEN_LATEST.load(Ordering::SeqCst) != ticket {
+                return;
+            }
             if let Err(e) = poni_core::store::save_json_atomic(&paths::screentime_path(), &usage) {
                 crate::plog::write("WARN", &format!("screen time: couldn't save ({e})"));
             }
