@@ -463,7 +463,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
         // A Japanese song whose kanji went unread: the readings add-on coming
         // in (the app switched it on), or offered after a switch-off by hand.
         let offer = if pronounce && st.lyrics.wants_ja_readings { addons::ja_offer(st.addon(addons::JAPANESE_READINGS.id)) } else { None };
-        let ctx = LyricsCtx { now, pos: lyric_pos, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer };
+        let ctx = LyricsCtx { now, pos: lyric_pos, lead, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer };
         let out = draw_lyrics(ui, &st.lyrics, &mut st.ui, col, a, fr, &ctx, &mut acts);
         anim |= out.animating;
         synced_shown = out.synced;
@@ -601,6 +601,9 @@ pub(crate) struct LyricsCtx<'a> {
     pub(crate) now: f64,
     /// Playback position (seconds).
     pub(crate) pos: f64,
+    /// How far `pos` runs ahead of the player's own position (the player's
+    /// lag and the user's lyrics offset); a click seeks back by it.
+    pub(crate) lead: f64,
     /// Playing with a known length: frames are coming anyway.
     pub(crate) live: bool,
     pub(crate) can_seek: bool,
@@ -1114,7 +1117,7 @@ fn draw_synced(
                 alpha = alpha.max(0.8 * fade);
             }
             if resp.clicked {
-                acts.push(MediaCmd::Seek(lines[row.r - off].time_s));
+                acts.push(MediaCmd::Seek((lines[row.r - off].time_s - ctx.lead).max(0.0)));
                 pui.lyric_browse = 0.0;
             }
         }
