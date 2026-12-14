@@ -896,10 +896,7 @@ impl App {
         if let Err(e) = dragdrop::register(self.hwnd, self.sink.clone()) {
             pwarn!("drop target registration failed: {e}");
         }
-        // Refresh shelf thumbnails.
-        for p in self.st.store.shelf.paths() {
-            self.st.cmds.push(Command::LoadThumb(p));
-        }
+        // Shelf thumbnails load when the Shelf page first draws (pages/shelf.rs sync).
         self.schedule_minute_timer();
         if let Some(t) = self.selftest.as_mut() {
             t.begin(&mut self.st);
