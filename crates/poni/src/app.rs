@@ -3433,6 +3433,20 @@ impl App {
         self.st.screen_live = Self::live_of(t);
     }
 
+    /// The minute's cut: end the stretch at `at` (the last touch) and start
+    /// the next one there; never before what's already counted or today's
+    /// midnight.
+    fn screen_cut(&mut self, at: i64) {
+        let pid = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
+        let (floor, day) = (self.st.day_start_unix(), self.st.local.day_key());
+        let Some(t) = self.screen.as_mut() else { return };
+        let front = t.foreground(pid);
+        if t.cut(&mut self.st.screen, front, at, floor, &day) {
+            self.screen_dirty = true;
+        }
+        self.st.screen_live = Self::live_of(t);
+    }
+
     fn live_of(t: &crate::screentime::Tracker) -> Option<crate::state::ScreenLive> {
         t.current().map(|(f, since, day)| crate::state::ScreenLive { key: f.key.clone(), name: f.name.clone(), path: f.path.clone(), since, day: day.to_string() })
     }
@@ -3479,7 +3493,8 @@ impl App {
             if let Some(t) = self.screen.as_mut() {
                 t.idle = false;
             }
-            self.screen_open_front();
+            // Cut back at the last touch, so the idle close later lands right.
+            self.screen_cut(self.st.unix - idle as i64);
         }
         if self.st.screen.prune(&self.st.local.day_key()) {
             self.screen_dirty = true;

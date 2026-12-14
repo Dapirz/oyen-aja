@@ -56,12 +56,17 @@ pub struct Tracker {
     names: HashMap<String, String>,
     /// Paused for idle (nobody touched the PC for [`IDLE_S`]).
     pub idle: bool,
+    /// The latest moment a stretch was opened or closed at: time before it
+    /// is already counted (or deliberately dropped), so a cut never goes back
+    /// past it.
+    edge: i64,
 }
 
 impl Tracker {
     /// End the stretch under way at `now` (unix seconds), its time going to
     /// its app. True when anything was added.
     pub fn close(&mut self, usage: &mut Usage, now: i64) -> bool {
+        self.edge = self.edge.max(now);
         let Some(s) = self.cur.take() else { return false };
         let secs = (now - s.since).max(0) as u64;
         usage.add(&s.day, &s.front.key, &s.front.name, &s.front.path, secs);
@@ -71,7 +76,21 @@ impl Tracker {
     /// Start a stretch of `front` (None: nothing to count, Hihu itself or the
     /// desktop), counted on `day`.
     pub fn open(&mut self, front: Option<Front>, now: i64, day: &str) {
+        self.edge = self.edge.max(now);
         self.cur = front.map(|front| Stretch { front, since: now, day: day.to_string() });
+    }
+
+    /// The minute's cut while someone may be idle: end the stretch at `at`
+    /// (the last touch) and start the next one there, so what comes after
+    /// (an idle close at the same `at`) lands right and nothing counts
+    /// twice. `at` never goes before the last open/close, and the new stretch
+    /// never starts before `floor` (midnight: a day's time stays on its day).
+    /// True when time was added.
+    pub fn cut(&mut self, usage: &mut Usage, front: Option<Front>, at: i64, floor: i64, day: &str) -> bool {
+        let at = at.max(self.edge);
+        let added = self.close(usage, at);
+        self.open(front, at.max(floor), day);
+        added
     }
 
     /// The app in front now and since when (for the page's running total).
@@ -324,6 +343,33 @@ mod tests {
         assert_eq!(u.total("2026-11-23"), 300);
         // Nothing open: nothing to add.
         assert!(!t.close(&mut u, 500));
+    }
+
+    #[test]
+    fn a_cut_at_the_last_touch_keeps_idle_time_out() {
+        let chrome = Front { key: "chrome.exe".into(), name: "Google Chrome".into(), path: "C:\\chrome.exe".into() };
+        let mut t = Tracker::default();
+        let mut u = Usage::default();
+        // Opened at 0; the last touch was at 100, and the checks come every 60 s.
+        t.open(Some(chrome.clone()), 0, "d");
+        assert!(t.cut(&mut u, Some(chrome.clone()), 100, 0, "d"));
+        // Idle since 100: later cuts at the same touch add nothing.
+        assert!(!t.cut(&mut u, Some(chrome.clone()), 100, 0, "d"));
+        assert!(!t.cut(&mut u, Some(chrome.clone()), 100, 0, "d"));
+        // The idle close, still at 100.
+        t.close(&mut u, 100);
+        assert_eq!(u.total("d"), 100);
+        // A cut can't go back before what's counted.
+        t.open(Some(chrome.clone()), 500, "d");
+        assert!(!t.cut(&mut u, Some(chrome.clone()), 300, 0, "d"));
+        assert!(t.close(&mut u, 560));
+        assert_eq!(u.total("d"), 160);
+        // A cut after midnight (floor) starts on the new day's side.
+        t.open(Some(chrome.clone()), 600, "d1");
+        t.cut(&mut u, Some(chrome), 650, 700, "d2");
+        t.close(&mut u, 760);
+        assert_eq!(u.total("d1"), 50);
+        assert_eq!(u.total("d2"), 60);
     }
 
     #[test]
