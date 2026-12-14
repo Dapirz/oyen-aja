@@ -2452,7 +2452,8 @@ impl App {
                     let other = s.app_id != song.app_id && song.is_playing() && !song.is_blip();
                     if other && self.media_let.as_deref() != Some(s.app_id.as_str()) {
                         let since = self.media_wait.as_ref().filter(|(w, _)| w.app_id == s.app_id).map_or(now, |(_, t)| *t);
-                        if self.media_wait.is_none() {
+                        // A newcomer restarts the wait: it has to last the full time itself.
+                        if self.media_wait.as_ref().map_or(true, |(w, _)| w.app_id != s.app_id) {
                             unsafe {
                                 SetTimer(self.hwnd, TIMER_MEDIA_WAIT, MEDIA_WAIT_MS, None);
                             }
@@ -2504,12 +2505,25 @@ impl App {
                         m.timeline = timeline;
                     }
                 }
+                // The session waiting to take over keeps its own copy up to date.
+                if let Some((w, _)) = self.media_wait.as_mut() {
+                    if w.track_key == track_key {
+                        w.timeline = timeline;
+                    }
+                }
             }
             AppEvent::MediaArt { track_key, art } => {
                 if let Some(m) = self.st.media.as_mut() {
                     if m.track_key == track_key {
                         m.art_color = art.as_ref().map(|a| a.accent_color());
-                        m.art = art;
+                        m.art = art.clone();
+                    }
+                }
+                // The worker sends the art once; the waiting session must not lose it.
+                if let Some((w, _)) = self.media_wait.as_mut() {
+                    if w.track_key == track_key {
+                        w.art_color = art.as_ref().map(|a| a.accent_color());
+                        w.art = art;
                     }
                 }
             }
