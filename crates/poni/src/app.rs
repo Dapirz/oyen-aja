@@ -1638,6 +1638,7 @@ impl App {
                         services::keys::reinstall();
                     }
                     self.screen_presence();
+                    self.lyrics_catch_up();
                 }
                 let p = services::power::query();
                 self.on_event(AppEvent::Power(p));
@@ -1654,6 +1655,7 @@ impl App {
                     _ => {}
                 }
                 self.screen_presence();
+                self.lyrics_catch_up();
                 self.request_frame();
                 Some(LRESULT(0))
             }
@@ -2142,6 +2144,23 @@ impl App {
         }
     }
 
+    /// Someone is back (unlock, display on): ask for the lyrics of a track
+    /// that changed while nobody was there. Nothing else sets Idle with a
+    /// title and the setting on, so one request per track at most.
+    fn lyrics_catch_up(&mut self) {
+        if !self.st.settings.lyrics || self.session_locked || self.display_off {
+            return;
+        }
+        let Some(m) = self.st.media.clone().filter(|m| !m.title.is_empty()) else { return };
+        if self.st.lyrics.track_key != m.track_key || self.st.lyrics.status != LyricsStatus::Idle {
+            return;
+        }
+        if let Some(svc) = self.services.as_ref() {
+            self.st.lyrics.status = LyricsStatus::Loading;
+            svc.request_lyrics(&m);
+        }
+    }
+
     /// Look up the current track's lyrics again (the sources changed).
     fn refetch_lyrics(&mut self) {
         if !self.st.settings.lyrics {
@@ -2496,7 +2515,9 @@ impl App {
                         let changed = prev_key.as_deref() != Some(s.track_key.as_str());
                         if changed {
                             self.st.lyrics = LyricsState { track_key: s.track_key.clone(), status: LyricsStatus::Idle, ..Default::default() };
-                            if self.st.settings.lyrics && !s.title.is_empty() {
+                            // Nobody is there (locked, display off): no requests;
+                            // `lyrics_catch_up` asks once when they come back.
+                            if self.st.settings.lyrics && !s.title.is_empty() && !self.session_locked && !self.display_off {
                                 if let Some(svc) = self.services.as_ref() {
                                     self.st.lyrics.status = LyricsStatus::Loading;
                                     svc.request_lyrics(&s);
