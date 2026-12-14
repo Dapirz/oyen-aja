@@ -32,7 +32,9 @@ use poni_core::settings::{LockKey, MonitorChoice};
 use poni_core::store::{load_json, save_json_atomic, LoadOutcome, Store};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Mutex;
 use windows::core::{w, Result};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::*;
@@ -77,6 +79,9 @@ const OSD_LOOKS: u8 = 8;
 /// due (at most 6 hours ahead, then set again), only while there's one.
 const TIMER_AGENDA: usize = 14;
 const AGENDA_MAX_WAIT_MS: i64 = 6 * 3600 * 1000;
+/// Clipboard saves: one write at a time, and the newest request wins.
+static CLIP_WRITE: Mutex<()> = Mutex::new(());
+static CLIP_LATEST: AtomicU64 = AtomicU64::new(0);
 /// Another app's media while a song plays: one-shot, set when it comes and
 /// gone when either one goes.
 const TIMER_MEDIA_WAIT: usize = 15;
@@ -3543,6 +3548,10 @@ impl App {
         self.clip_saved = self.st.clip.rev();
         self.st.ui.clip_flash = None;
         self.st.ui.clip_scroll = 0.0;
+        // A save still in flight must not bring the file back: it is no
+        // longer the latest, and the delete waits for any write in progress.
+        CLIP_LATEST.fetch_add(1, Ordering::SeqCst);
+        let _turn = CLIP_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = services::secret::delete(&paths::clipboard_path()) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 pwarn!("clipboard: couldn't delete the saved history ({e})");
@@ -3559,7 +3568,14 @@ impl App {
         self.clip_saved = self.st.clip.rev();
         let Ok(json) = serde_json::to_string(&self.st.clip.items()) else { return };
         let path = paths::clipboard_path();
+        // One save at a time, newest snapshot wins: a save that is no longer
+        // the latest request when its turn comes writes nothing.
+        let ticket = CLIP_LATEST.fetch_add(1, Ordering::SeqCst) + 1;
         let spawned = std::thread::Builder::new().name("poni-clip-save".into()).spawn(move || {
+            let _turn = CLIP_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            if CLIP_LATEST.load(Ordering::SeqCst) != ticket {
+                return;
+            }
             if let Err(e) = services::secret::save(&path, &json) {
                 pwarn!("clipboard: couldn't save the history ({e})");
             }
