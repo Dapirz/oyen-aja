@@ -3394,6 +3394,8 @@ impl App {
         if self.screen.is_none() {
             return;
         }
+        // Stamps below must be now's, not the last frame's.
+        self.refresh_time();
         if self.screen_present() {
             if let Some(t) = self.screen.as_mut() {
                 t.idle = false;
@@ -3440,6 +3442,8 @@ impl App {
         if !self.screen_present() {
             return;
         }
+        // The hook can fire while no frame draws: st.unix may be a minute old.
+        self.refresh_time();
         let pid = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
         let (now, day) = (self.st.unix, self.st.local.day_key());
         let Some(t) = self.screen.as_mut() else { return };
