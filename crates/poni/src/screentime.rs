@@ -261,7 +261,14 @@ fn pid_of(hwnd: HWND) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
+/// The program of process `pid`: its full path, or only its file name when
+/// the process can't be opened (a game guarded by anti-cheat refuses even
+/// the most limited access), so it still counts as itself.
 pub(crate) fn exe_path(pid: u32) -> Option<String> {
+    full_path(pid).or_else(|| exe_name(pid))
+}
+
+fn full_path(pid: u32) -> Option<String> {
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
@@ -270,6 +277,29 @@ pub(crate) fn exe_path(pid: u32) -> Option<String> {
         let _ = CloseHandle(h);
     }
     ok.then(|| String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]))
+}
+
+/// The file name of process `pid` from a snapshot of the process list,
+/// which needs no handle to the process. Only when [`full_path`] fails: the
+/// snapshot lists every process, so it costs more than one open.
+fn exe_name(pid: u32) -> Option<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut found = None;
+    let mut more = unsafe { Process32FirstW(snap, &mut entry) }.is_ok();
+    while more {
+        if entry.th32ProcessID == pid {
+            let n = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            found = Some(String::from_utf16_lossy(&entry.szExeFile[..n])).filter(|s| !s.is_empty());
+            break;
+        }
+        more = unsafe { Process32NextW(snap, &mut entry) }.is_ok();
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    found
 }
 
 /// The Store app's own process behind ApplicationFrameHost's frame `hwnd`
@@ -311,6 +341,11 @@ fn stem(path: &str) -> String {
 /// The name the program at `path` gives itself ("Google Chrome"), for the
 /// camera pop-up too.
 pub fn program_name(path: &str) -> Option<String> {
+    // Only a file name (a process that couldn't be opened): no file to read,
+    // and Windows would look for one of that name elsewhere.
+    if !path.contains(['\\', '/']) {
+        return None;
+    }
     description(path).filter(|s| !s.trim().is_empty())
 }
 
@@ -346,6 +381,14 @@ fn description(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_is_named_from_the_list_without_opening_it() {
+        let name = exe_name(std::process::id()).expect("this test's own process is listed");
+        assert!(name.to_lowercase().ends_with(".exe"), "{name}");
+        assert!(!name.contains('\\'));
+        assert_eq!(program_name(&name), None, "a bare name reads no file");
+    }
 
     #[test]
     fn hihus_own_window_keeps_the_app_before_it() {
