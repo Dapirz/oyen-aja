@@ -1296,6 +1296,18 @@ impl App {
                     self.start_making_way();
                     return Some(LRESULT(0));
                 }
+                // The pointer reached the island: what's in front, judged again
+                // first. A picked app can come back to the front without the
+                // foreground hook telling (a game guarded by anti-cheat, one that
+                // took the front back from its own overlay), and this is the
+                // moment the lock matters.
+                if !self.hovering && !self.locked() && !self.st.settings.auto_lock_apps.is_empty() {
+                    self.front_recheck();
+                    self.lock_changed(false);
+                    if self.locked() {
+                        return Some(LRESULT(0));
+                    }
+                }
                 self.input.mouse = Some(p);
                 self.sync_ping_graph(Some(p));
                 if !self.hovering {
@@ -2654,6 +2666,11 @@ impl App {
             AppEvent::Fullscreen(on) => {
                 let was = self.locked();
                 self.fullscreen_on = on;
+                // A full-screen window came or went: the front may be a picked
+                // app now, whatever the foreground hook said last.
+                if !self.st.settings.auto_lock_apps.is_empty() {
+                    self.front_recheck();
+                }
                 self.apply_fullscreen(clock::mono());
                 self.lock_changed(was);
             }
@@ -3123,6 +3140,7 @@ impl App {
         if hit != self.front_locks {
             let was = self.locked();
             self.front_locks = hit;
+            self.note_front();
             // A picked app left: Ctrl+Alt+I's unlock was for it.
             self.auto_unlocked &= hit;
             self.lock_changed(was);
@@ -3154,11 +3172,22 @@ impl App {
     /// With Hihu's own window in front (Settings), the last app that was.
     fn front_recheck(&mut self) {
         let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        let before = self.front_locks;
         self.front_locks = match self.front_hit(fg) {
             Some(hit) => hit,
             None => !self.front_key.is_empty() && self.st.settings.auto_lock_apps.iter().any(|a| a.key == self.front_key),
         };
         self.auto_unlocked &= self.front_locks;
+        if self.front_locks != before {
+            self.note_front();
+        }
+    }
+
+    /// Log which app in front turned the lock in picked apps on or off, so a
+    /// lock that doesn't come can be traced to the app Hihu saw.
+    fn note_front(&self) {
+        let app = if self.front_key.is_empty() { "an app that can't be identified" } else { self.front_key.as_str() };
+        pinfo!("lock in apps: {} ({app} in front)", if self.front_locks { "on" } else { "off" });
     }
 
     /// The foreground hook says which window came to the front while
