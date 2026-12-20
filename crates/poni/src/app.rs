@@ -841,6 +841,12 @@ impl App {
             self.sync_keys();
             self.sync_lock_hotkey();
             self.sync_front_reports();
+            // Pop-ups an earlier copy hid and couldn't put back (it ended
+            // without quitting) come back now when Notifications won't run
+            // this time; with it on, the listener's answer settles them.
+            if !self.st.notifications_on() {
+                self.sync_banners();
+            }
             // A picked app already in front locks at once, not at its next event.
             if !self.st.settings.auto_lock_apps.is_empty() {
                 self.front_recheck();

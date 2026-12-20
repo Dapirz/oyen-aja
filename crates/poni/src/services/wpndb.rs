@@ -156,10 +156,12 @@ fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
+    // On bytes: a `%` before a letter like "é" isn't cut through the letter.
+    let hex = |c: u8| (c as char).to_digit(16);
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
             }
@@ -216,18 +218,34 @@ pub(crate) fn uri_ok(uri: &str) -> bool {
 
 /// Notification `id`'s sender picture, decoded, if it has one on this PC.
 pub fn sender_picture(id: u32, px: u32) -> Option<crate::gfx::Image> {
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt;
     let path = sender_picture_path(&payload(id)?)?;
     let meta = std::fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_IMAGE {
+    // A cloud file that isn't on this PC (OneDrive's placeholders) would be
+    // downloaded by reading it: left as the plain icon.
+    const NOT_HERE: u32 = 0x1000 | 0x4_0000 | 0x40_0000; // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
+    if !meta.is_file() || meta.len() > MAX_IMAGE || meta.file_attributes() & NOT_HERE != 0 {
         return None;
     }
-    let bytes = std::fs::read(&path).ok()?;
+    // Read up to the cap, whatever the file grew to since.
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path).ok()?.take(MAX_IMAGE + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_IMAGE {
+        return None;
+    }
     crate::services::imaging::decode_bytes(&bytes, px).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_percent_before_a_letter_of_several_bytes_stays_as_it_is() {
+        assert_eq!(percent_decode("%a\u{e9}x%41"), "%a\u{e9}xA");
+        assert_eq!(percent_decode("C:/My%20Pictures/%"), "C:/My Pictures/%");
+    }
 
     #[test]
     fn a_toast_that_opens_an_address_opens_it() {

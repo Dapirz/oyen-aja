@@ -35,10 +35,12 @@ impl Banners {
     /// What an earlier run hid and didn't put back yet.
     pub fn load() -> Banners {
         let path = crate::paths::data_dir().join("banners.json");
-        let (was, outcome) = poni_core::store::load_json::<BTreeMap<String, Option<u32>>>(&path);
+        let (mut was, outcome) = poni_core::store::load_json::<BTreeMap<String, Option<u32>>>(&path);
         if let Some(m) = outcome.message() {
             crate::pwarn!("notifications: the pop-ups an earlier run hid couldn't be read ({m})");
         }
+        // An id that isn't an app's key (an edited file) is never written.
+        was.retain(|id, _| id_ok(id));
         Banners { was, path, writable: outcome.writable() }
     }
 
@@ -54,16 +56,22 @@ impl Banners {
                 write(&id, before);
             }
         }
-        for id in hide {
+        let mut newly = Vec::new();
+        for id in hide.into_iter().filter(|id| id_ok(id)) {
             let before = read(&id);
             // Already hidden by the person: noted as theirs, left as it is.
             self.was.insert(id.clone(), before);
             if before != Some(0) {
-                write(&id, Some(0));
+                newly.push(id);
             }
         }
-        crate::pinfo!("notifications: Windows' pop-ups off for {} app(s)", self.was.len());
+        // Noted before anything is hidden: a copy that ends between the two
+        // (a crash, a forced stop) still knows to put them back.
         self.save();
+        for id in &newly {
+            write(id, Some(0));
+        }
+        crate::pinfo!("notifications: Windows' pop-ups off for {} app(s)", self.was.len());
     }
 
     fn save(&self) {
@@ -113,6 +121,14 @@ pub fn known_apps() -> Vec<String> {
     out
 }
 
+/// An app's key under `Notifications\Settings` (a program's own nests,
+/// `{folder id}\app.exe`, so a `\` is fine; the registry takes `..` as a
+/// name, so nothing leaves that key): not empty, not the key itself, no
+/// control characters.
+fn id_ok(id: &str) -> bool {
+    !id.trim_matches('\\').is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+}
+
 /// An app's `ShowBanner` now.
 fn read(id: &str) -> Option<u32> {
     let key = HSTRING::from(format!("{BASE}{id}"));
@@ -133,5 +149,18 @@ fn write(id: &str, v: Option<u32>) {
     };
     if r.is_err() && v.is_some() {
         crate::pwarn!("notifications: can't set an app's pop-ups (0x{:08X})", r.0 as u32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_an_app_s_own_key_is_written() {
+        assert!(super::id_ok("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"));
+        assert!(super::id_ok("Microsoft.Windows.Explorer"));
+        assert!(super::id_ok("{6D809377-6AF0-444B-8957-A3773F02200E}\\App\\app.exe"));
+        for bad in ["", "\\", "a\u{0}b"] {
+            assert!(!super::id_ok(bad), "{bad:?}");
+        }
     }
 }

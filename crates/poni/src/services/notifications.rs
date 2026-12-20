@@ -249,20 +249,48 @@ fn app_of(n: &UserNotification) -> Result<(String, String)> {
 /// The sender's picture for notification `id`, on a thread of its own:
 /// read from Windows' notification database (`wpndb`), tried again once a
 /// moment later in case Windows hasn't written the notification yet.
+///
+/// One such thread at a time: a burst of notifications asks for the newest
+/// one's picture (the card shows only that), not a thread each.
 fn fetch_photo(id: u32, sink: EventSink) {
+    use std::sync::atomic::Ordering::SeqCst;
     if id == 0 {
         return;
     }
-    let _ = std::thread::Builder::new().name("poni-notify-photo".into()).spawn(move || {
+    PHOTO_NEXT.store(id, SeqCst);
+    if PHOTO_BUSY.swap(true, SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("poni-notify-photo".into()).spawn(move || loop {
+        let id = PHOTO_NEXT.swap(0, SeqCst);
+        if id == 0 {
+            PHOTO_BUSY.store(false, SeqCst);
+            // One asked for between the swap and now: take it on.
+            if PHOTO_NEXT.load(SeqCst) != 0 && !PHOTO_BUSY.swap(true, SeqCst) {
+                continue;
+            }
+            return;
+        }
         for wait in [0u64, 400] {
             std::thread::sleep(std::time::Duration::from_millis(wait));
             if let Some(img) = crate::services::wpndb::sender_picture(id, LOGO_PX) {
                 sink.send(AppEvent::Notify(NotifyEvent::Photo(id, img)));
-                return;
+                break;
+            }
+            // A newer notification came meanwhile: its picture instead.
+            if PHOTO_NEXT.load(SeqCst) != 0 {
+                break;
             }
         }
     });
+    if spawned.is_err() {
+        PHOTO_BUSY.store(false, SeqCst);
+    }
 }
+
+/// The picture thread runs, and the newest notification it should look up.
+static PHOTO_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PHOTO_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Apps whose logo was asked for already (this run), so each is fetched once.
 static LOGOS_ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -273,6 +301,10 @@ const LOGO_PX: u32 = 96;
 /// its own (the shell may take a moment), sent as [`NotifyEvent::Logo`]. One
 /// that can't be had leaves the card with its plain icon.
 fn fetch_logo(app_id: String, sink: EventSink) {
+    // Only an id the Apps folder can take (as for opening the app).
+    if !crate::shell::app_id_ok(&app_id) {
+        return;
+    }
     {
         let mut asked = LOGOS_ASKED.lock().unwrap_or_else(|p| p.into_inner());
         if asked.contains(&app_id) {
