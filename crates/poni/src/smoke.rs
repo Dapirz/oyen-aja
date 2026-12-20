@@ -137,12 +137,16 @@ pub fn draw_media(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let pw = if net { activities::net_w(ui, st) } else { 0.0 };
     let gap = if clock.is_some() && net { 8.0 } else { 0.0 };
     let x0 = slot.center().x - (cw + gap + pw) / 2.0;
+    // Cut to the slot: while the island narrows (300 to one row) the group
+    // would run over the art and the bars for a moment.
+    ui.c.clip(slot);
     if let Some(c) = &clock {
         ui.c.text(c, Rect::new(x0, slot.y, cw + 2.0, slot.h), &clock_st);
     }
     if net {
         activities::draw_net(ui, st, Rect::new(x0 + cw + gap, slot.y, pw + 2.0, slot.h), false);
     }
+    ui.c.unclip();
     // Row two: the line being sung, or the song.
     let row_y = body.y + if reads { ROW2_Y_READS } else { ROW2_Y };
     let row_h = crate::pill::media::height(st);

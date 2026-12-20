@@ -58,19 +58,18 @@ pub fn slider_value(fraction: f64, min: f64, max: f64) -> Option<f64> {
 
 /// Whether `app_id` is a web browser (its tabs report video titles with the
 /// channel as artist). Web apps installed from a browser (`…_crx_…`, e.g.
-/// YouTube Music) report proper metadata and don't count. On a Mac `app_id`
-/// is the browser's bundle id (`com.apple.Safari`, `company.thebrowser.dia`).
+/// YouTube Music) report proper metadata and don't count.
 pub fn is_browser(app_id: &str) -> bool {
     let id = app_id.trim().to_ascii_lowercase();
-    if id.contains("_crx_") || id.contains(".app.") {
+    if id.contains("_crx_") {
         return false;
     }
-    // Firefox registers a 16-hex-digit hash of its install path.
+    // Firefox (and Zen, LibreWolf) registers a 16-hex-digit hash of its install path.
     let firefox_hash = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
     firefox_hash
-        || ["chrome", "msedge", "microsoftedge", "brave", "opera", "firefox", "vivaldi"].iter().any(|b| id.contains(b))
-        // Safari, Edge, Arc and Dia, Orion, Zen on a Mac.
-        || ["com.apple.safari", "com.microsoft.edgemac", "company.thebrowser.", "com.kagi.kagimacos", "app.zen-browser."].iter().any(|b| id.starts_with(b))
+        || ["chrome", "chromium", "thorium", "msedge", "microsoftedge", "brave", "opera", "firefox", "vivaldi"].iter().any(|b| id.contains(b))
+        // Arc for Windows, a Store app: "TheBrowserCompany.Arc_…!Arc".
+        || id.starts_with("thebrowsercompany.arc")
 }
 
 /// The site a browser tab is playing, judged from the browser window's title
@@ -164,18 +163,10 @@ mod tests {
 
     #[test]
     fn recognises_browsers() {
-        for id in ["Chrome", "MSEdge", "308046B0AF4A39CB", "Brave", "Opera", "C:\\Apps\\Vivaldi\\vivaldi.exe"] {
+        for id in ["Chrome", "MSEdge", "308046B0AF4A39CB", "Brave", "Opera", "C:\\Apps\\Vivaldi\\vivaldi.exe", "Chromium", "C:\\Apps\\Thorium\\thorium.exe", "TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc"] {
             assert!(is_browser(id), "{id}");
         }
-        // The Mac's bundle ids.
-        for id in ["com.google.Chrome", "com.apple.Safari", "com.microsoft.edgemac", "company.thebrowser.Browser", "company.thebrowser.dia", "org.mozilla.firefox", "com.brave.Browser"] {
-            assert!(is_browser(id), "{id}");
-        }
-        for id in [APPLE, "Spotify.exe", "Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"] {
-            assert!(!is_browser(id), "{id}");
-        }
-        // A web app Chrome installed on a Mac (YouTube Music) is no browser tab.
-        for id in ["com.spotify.client", "com.apple.Music", "com.google.Chrome.app.cinhimbnkkaeohfgghhklpknlkffjgod"] {
+        for id in [APPLE, "Spotify.exe", "Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "Archive.exe"] {
             assert!(!is_browser(id), "{id}");
         }
     }

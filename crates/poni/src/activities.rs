@@ -1468,6 +1468,13 @@ mod tests {
             let g = geom(&media, &st);
             assert!(g.w <= 160.0 && g.h == 40.0, "{} x {}", g.w, g.h);
         }
+        // A browser's stays compact even set to show a song's title all along.
+        let mut tab = playing(Some(lrc));
+        tab.media.as_mut().unwrap().app_id = "Brave".into();
+        tab.settings.music_two_rows = true;
+        tab.settings.song_title_stays = true;
+        tab.ui.peek_until = f64::NEG_INFINITY;
+        assert_eq!(geom(&media, &tab).h, 40.0, "one row for a browser");
         // An app's song that sings still gets its two rows.
         let mut sung = playing(Some(lrc));
         sung.settings.music_two_rows = true;

@@ -39,6 +39,9 @@ pub(crate) const H_READS: f32 = 46.0;
 /// their gaps, the same on both sides so the text centres (spec 6.5).
 const SIDES: f32 = 88.0;
 const MIN_W: f32 = 240.0;
+/// With nothing in the middle (a song without lyrics past its title's
+/// moment, a browser's media): only the art and the bars.
+const BARE_W: f32 = 120.0;
 /// The widest the singing pill (and Smoke's two rows) gets for a long line;
 /// the island's window is laid out at least this wide (`App::layout_surface`).
 pub(crate) const MAX_W: f32 = 680.0;
@@ -260,8 +263,8 @@ fn draw_text(ui: &mut Ui, st: &AppState, area: Rect, paused_a: f32, now: f64, so
     let song = Rect::new(area.center().x - song_w / 2.0, area.y, song_w, area.h);
     if !sung && !shows_song(st) {
         // A song without lyrics, past its new-track moment, set to show its
-        // title only then: nothing in the middle.
-        return MIN_W;
+        // title only then (a browser's media always): nothing in the middle.
+        return BARE_W;
     }
     if !sung {
         // A line that just ended can't be drawn fading out (the lyric lane
@@ -283,9 +286,12 @@ fn draw_text(ui: &mut Ui, st: &AppState, area: Rect, paused_a: f32, now: f64, so
 
 /// Whether the middle shows the song when nothing is sung: always for a
 /// song with synced lyrics (its intro and breaks), and for one without
-/// unless set to show its title only for the moment a new track starts.
+/// unless set to show its title only for the moment a new track starts. A
+/// browser's media shows its title only then, whatever the setting: the
+/// island stays compact for a video or a tab's song.
 pub(crate) fn shows_song(st: &AppState) -> bool {
-    st.settings.song_title_stays || super::lyric::sings(st) || st.now < st.ui.peek_until
+    let stays = st.settings.song_title_stays && !st.media.as_ref().is_some_and(|m| poni_core::nowplaying::is_browser(&m.app_id));
+    stays || super::lyric::sings(st) || st.now < st.ui.peek_until
 }
 
 /// "Title · artist" centred in `area`: the title semibold, the artist dim,
