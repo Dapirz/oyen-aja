@@ -13,10 +13,11 @@ use std::fmt;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use windows::core::{h, RuntimeType, HSTRING};
-use windows::Foundation::{AsyncOperationProgressHandler, AsyncOperationWithProgressCompletedHandler, AsyncStatus, IAsyncOperationWithProgress, Uri};
-use windows::Storage::Streams::{DataReader, DataWriter, IBuffer, UnicodeEncoding};
+use windows::Foundation::{AsyncOperationWithProgressCompletedHandler, AsyncStatus, IAsyncOperationWithProgress, Uri};
+use windows::Storage::Streams::{Buffer, DataReader, DataWriter, IBuffer, InputStreamOptions, UnicodeEncoding};
+use windows::Web::Http::Filters::HttpBaseProtocolFilter;
 use windows::Web::Http::Headers::HttpMediaTypeHeaderValue;
-use windows::Web::Http::{HttpBufferContent, HttpClient, HttpMethod, HttpProgress, HttpRequestMessage, HttpResponseMessage, HttpStringContent, IHttpContent};
+use windows::Web::Http::{HttpBufferContent, HttpClient, HttpCompletionOption, HttpMethod, HttpRequestMessage, HttpResponseMessage, HttpStringContent, IHttpContent};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -27,7 +28,12 @@ use pure::{decode_body, network_detail};
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Bodies larger than this are refused (nothing Poni fetches comes close).
+/// Every request returns at its headers and the body is read in pieces,
+/// so a server sending more stops at this, not after all of it arrived
+/// (`GetAsync` alone reads the whole body before it answers).
 const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
+/// One piece of a body.
+const CHUNK: u32 = 64 * 1024;
 
 /// A request body past this size (an IELTS answer's audio) goes as UTF-8
 /// bytes: a string body is copied to UTF-16 first, then encoded again.
@@ -132,6 +138,19 @@ impl Client {
         Self::with(http, user_agent)
     }
 
+    /// A client that never follows a redirect (a 3xx comes back as it is),
+    /// for requests carrying a key in `Authorization`: it then only ever
+    /// goes to the host it was written for.
+    pub fn without_redirects(user_agent: &str) -> Result<Self, FetchError> {
+        let http = (|| {
+            let filter = HttpBaseProtocolFilter::new()?;
+            filter.SetAllowAutoRedirect(false)?;
+            HttpClient::Create(&filter)
+        })()
+        .map_err(|e| other("could not create an HTTP client", &e))?;
+        Self::with(http, user_agent)
+    }
+
     fn with(http: HttpClient, user_agent: &str) -> Result<Self, FetchError> {
         let headers = http.DefaultRequestHeaders().map_err(|e| other("could not set request headers", &e))?;
         let ua = HSTRING::from(user_agent);
@@ -149,7 +168,7 @@ impl Client {
     pub fn get(&self, url: &str, timeout: Duration) -> Result<Response, FetchError> {
         let deadline = Instant::now() + timeout;
         let uri = Uri::CreateUri(&HSTRING::from(url)).map_err(|e| other("invalid URL", &e))?;
-        let op = self.http.GetAsync(&uri).map_err(classify)?;
+        let op = self.http.GetWithOptionAsync(&uri, HttpCompletionOption::ResponseHeadersRead).map_err(classify)?;
         let resp = wait(&op, deadline)?;
         let out = read_response(&resp, deadline);
         let _ = resp.Close();
@@ -202,7 +221,7 @@ impl Client {
                 .map_err(|e| other("could not set the request body", &e))?;
             request.SetContent(&content).map_err(|e| other("could not set the request body", &e))?;
         }
-        let op = self.http.SendRequestAsync(&request).map_err(classify)?;
+        let op = self.http.SendRequestWithOptionAsync(&request, HttpCompletionOption::ResponseHeadersRead).map_err(classify)?;
         let resp = wait(&op, deadline)?;
         let wanted = want.and_then(|name| header(&resp, name));
         let out = read_response(&resp, deadline);
@@ -224,12 +243,7 @@ impl Client {
     ) -> Result<(u16, Vec<u8>), FetchError> {
         let deadline = Instant::now() + timeout;
         let uri = Uri::CreateUri(&HSTRING::from(url)).map_err(|e| other("invalid URL", &e))?;
-        let op = self.http.GetAsync(&uri).map_err(classify)?;
-        let report = AsyncOperationProgressHandler::<HttpResponseMessage, HttpProgress>::new(move |_, p| {
-            progress(p.BytesReceived);
-            Ok(())
-        });
-        let _ = op.SetProgress(&report);
+        let op = self.http.GetWithOptionAsync(&uri, HttpCompletionOption::ResponseHeadersRead).map_err(classify)?;
         let resp = wait(&op, deadline)?;
         let out = (|| {
             let status = resp.StatusCode().map_err(|e| other("response without a status", &e))?.0.clamp(0, u16::MAX as i32) as u16;
@@ -240,13 +254,9 @@ impl Client {
                     return Err(FetchError::Other(format!("response too large ({len} bytes)")));
                 }
             }
-            let buf = wait(&content.ReadAsBufferAsync().map_err(classify)?, deadline);
+            let bytes = read_capped(&content, deadline, max_bytes, &mut progress);
             let _ = content.Close();
-            let buf = buf?;
-            if u64::from(buf.Length().unwrap_or(0)) > max_bytes {
-                return Err(FetchError::Other("response too large".into()));
-            }
-            Ok((status, buffer_bytes(&buf)?))
+            Ok((status, bytes?))
         })();
         let _ = resp.Close();
         out
@@ -297,14 +307,33 @@ fn read_body(content: &IHttpContent, deadline: Instant) -> Result<String, FetchE
             return Err(FetchError::Other(format!("response too large ({len} bytes)")));
         }
     }
-    let op = content.ReadAsBufferAsync().map_err(classify)?;
-    let buf = wait(&op, deadline)?;
-    let len = buf.Length().unwrap_or(0);
-    if u64::from(len) > MAX_BODY_BYTES {
-        return Err(FetchError::Other(format!("response too large ({len} bytes)")));
-    }
-    let bytes = buffer_bytes(&buf)?;
+    let bytes = read_capped(content, deadline, MAX_BODY_BYTES, &mut |_| {})?;
     Ok(decode_body(&bytes))
+}
+
+/// The body in pieces of [`CHUNK`], refused as soon as it passes `max`
+/// (a server that lied about its length, or sent none). `progress` hears
+/// the bytes so far after each piece.
+fn read_capped(content: &IHttpContent, deadline: Instant, max: u64, progress: &mut dyn FnMut(u64)) -> Result<Vec<u8>, FetchError> {
+    let stream = wait(&content.ReadAsInputStreamAsync().map_err(classify)?, deadline)?;
+    let out = (|| {
+        let mut out = Vec::new();
+        loop {
+            let buf = Buffer::Create(CHUNK).map_err(|e| other("unreadable response body", &e))?;
+            let got = wait(&stream.ReadAsync(&buf, CHUNK, InputStreamOptions::Partial).map_err(classify)?, deadline)?;
+            let piece = buffer_bytes(&got)?;
+            if piece.is_empty() {
+                return Ok(out);
+            }
+            if (out.len() + piece.len()) as u64 > max {
+                return Err(FetchError::Other("response too large".into()));
+            }
+            out.extend_from_slice(&piece);
+            progress(out.len() as u64);
+        }
+    })();
+    let _ = stream.Close();
+    out
 }
 
 fn buffer_bytes(buf: &IBuffer) -> Result<Vec<u8>, FetchError> {
@@ -601,5 +630,42 @@ mod cache_tests {
         // money are asked for every time.
         let (bodies, hits) = ask_twice("Cache-Control: no-store\r\nVary: Origin\r\n");
         assert_eq!((hits, bodies[1].as_str()), (2, r#"{"hit":2}"#), "answers {bodies:?}");
+    }
+
+    /// A server that says nothing of its length and keeps sending: the
+    /// body is refused at its cap, and a small one reads whole, with no
+    /// `Content-Length` either.
+    #[test]
+    fn a_body_without_a_length_stops_at_the_cap() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("its address").port();
+        std::thread::spawn(move || {
+            for mut c in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut head = [0u8; 4096];
+                    let n = c.read(&mut head).unwrap_or(0);
+                    let big = head[..n].starts_with(b"GET /big");
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+                    let piece = vec![b'a'; 64 * 1024];
+                    let pieces = if big { 9 * 16 + 1 } else { 3 };
+                    for _ in 0..pieces {
+                        if c.write_all(&piece).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let _com = MtaGuard::new();
+        let client = Client::new("HihuIsland/test").expect("a client");
+        let big = client.get(&format!("http://127.0.0.1:{port}/big"), Duration::from_secs(20));
+        assert!(matches!(&big, Err(FetchError::Other(m)) if m.contains("too large")), "{big:?}");
+        let small = client.get(&format!("http://127.0.0.1:{port}/small"), Duration::from_secs(20)).expect("an answer");
+        assert_eq!(small.body.len(), 3 * 64 * 1024);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let heard = seen.clone();
+        let (_, bytes) = client.get_bytes(&format!("http://127.0.0.1:{port}/small2"), Duration::from_secs(20), 1 << 20, move |n| heard.store(n as usize, Ordering::SeqCst)).expect("an answer");
+        assert_eq!(bytes.len(), 3 * 64 * 1024);
+        assert_eq!(seen.load(Ordering::SeqCst), bytes.len(), "progress heard the whole body");
     }
 }

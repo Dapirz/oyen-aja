@@ -316,7 +316,9 @@ fn ensure(shared: &Shared, client: &Client, sink: &EventSink, dir: &Path, addon:
             Ok((200, bytes)) if file.matches(&bytes) => {
                 let path = folder.join(file.name);
                 let part = folder.join(format!("{}.part", file.name));
-                let saved = fs::write(&part, &bytes).and_then(|_| fs::rename(&part, &path));
+                // On disk before it takes the file's name: a power cut right
+                // after can't leave a named file with nothing in it.
+                let saved = write_synced(&part, &bytes).and_then(|_| fs::rename(&part, &path));
                 if let Err(e) = saved {
                     let _ = fs::remove_file(&part);
                     crate::pwarn!("add-ons: {}: could not save {} ({e})", addon.id, file.name);
@@ -445,6 +447,14 @@ pub fn fetch_for_selftest(addon: &'static Addon, dir: &Path) -> (bool, String) {
         said += &format!("; not pinned in this build: {}", unpinned.join(", "));
     }
     (ok, said)
+}
+
+/// `bytes` written to `path` and flushed to the disk.
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 #[cfg(test)]

@@ -52,11 +52,13 @@ pub struct AppleMusic {
     denied_in_a_row: u32,
     /// Created on first use; reused so connections are pooled.
     client: Option<Client>,
+    /// For the API calls that carry the tokens: never follows a redirect.
+    api: Option<Client>,
 }
 
 impl AppleMusic {
     pub fn new() -> Self {
-        let mut a = Self { user_token: None, dev: read_dev_token(), storefront: None, off: false, denied_in_a_row: 0, client: None };
+        let mut a = Self { user_token: None, dev: read_dev_token(), storefront: None, off: false, denied_in_a_row: 0, client: None, api: None };
         a.reload_token();
         a
     }
@@ -168,7 +170,7 @@ impl AppleMusic {
             ("Origin", applemusic::ORIGIN),
             ("Referer", "https://music.apple.com/"),
         ];
-        self.client()?.get_with_headers(url, &headers, API_TIMEOUT).map_err(fetch_miss)
+        self.api_client()?.get_with_headers(url, &headers, API_TIMEOUT).map_err(fetch_miss)
     }
 
     /// The cached developer token, or a fresh one from the web player.
@@ -191,6 +193,16 @@ impl AppleMusic {
             self.client = Some(Client::new(USER_AGENT).map_err(fetch_miss)?);
         }
         self.client.as_ref().ok_or_else(|| Miss::Unreachable("no HTTP client".into()))
+    }
+
+    /// The developer token and the person's own token go out in headers:
+    /// never on to wherever a redirect points (the web player's pages may
+    /// redirect, so they keep [`Self::client`]).
+    fn api_client(&mut self) -> Result<&Client, Miss> {
+        if self.api.is_none() {
+            self.api = Some(Client::without_redirects(USER_AGENT).map_err(fetch_miss)?);
+        }
+        self.api.as_ref().ok_or_else(|| Miss::Unreachable("no HTTP client".into()))
     }
 }
 
