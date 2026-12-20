@@ -33,7 +33,18 @@ pub fn read(text: &str) -> Result<Backup, &'static str> {
     if b.kind != KIND {
         return Err("That file isn't a Hihu backup");
     }
-    Ok(Backup { settings: b.settings.sanitized(), ..b })
+    let mut store = b.store;
+    // A file from elsewhere could fill the Shelf with addresses on any
+    // server, which Windows would then sign in to (with this account) to
+    // draw their thumbnails. Network items are added by dropping them again.
+    store.shelf.items.retain(|it| !is_network(&it.path));
+    Ok(Backup { settings: b.settings.sanitized(), store, ..b })
+}
+
+/// `\\server\share\…`, `//server/…` or a `\\?\UNC\` path.
+fn is_network(path: &str) -> bool {
+    let p = path.trim_start();
+    p.starts_with("\\\\") || p.starts_with("//") || p.starts_with("\\/") || p.starts_with("/\\")
 }
 
 /// "Hihu backup 2026-11-24.json".
@@ -57,6 +68,11 @@ mod tests {
         assert_eq!(b.settings.music_clock, s.music_clock);
         assert_eq!(b.store.tasks.tasks[0].text, "Bayar listrik");
         assert_eq!(b.store.agenda.events[0].title, "Rapat");
+        // A Shelf item on a network share doesn't come back with it.
+        let mut st = Store::default();
+        st.shelf.add_paths(&["C:\\Users\\a\\x.png", "\\\\evil\\share\\y.png", "//evil/share/z.png"], 1);
+        let b = read(&make(&s, &st, 99).unwrap()).unwrap();
+        assert_eq!(b.store.shelf.paths(), vec!["C:\\Users\\a\\x.png".to_string()]);
         assert!(read(r#"{"kind":"other"}"#).is_err());
         assert!(read("not json").is_err());
         assert_eq!(file_name(2026, 11, 4), "Hihu backup 2026-11-04.json");

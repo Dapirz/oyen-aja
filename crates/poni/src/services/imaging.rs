@@ -131,11 +131,21 @@ unsafe fn decode_with(factory: &IWICImagingFactory, bytes: &[u8], max_px: u32) -
     let frame = decoder.GetFrame(0)?;
     let source: IWICBitmapSource = frame.cast()?;
     let (w, h) = source_size(&source)?;
+    // A small file may say it's 60000 x 60000 (a cover, a sender's picture
+    // from outside): decoding that took minutes. No real one is this big
+    // (a 50 MP phone photo is 8160 x 6120).
+    if w > MAX_SOURCE_SIDE || h > MAX_SOURCE_SIDE || u64::from(w) * u64::from(h) > MAX_SOURCE_PIXELS {
+        return Err(E_FAIL.into());
+    }
     let limit = if max_px == 0 { MAX_DECODE_PX } else { max_px.min(MAX_DECODE_PX) };
     let (tw, th) = fit_within(w, h, limit);
     let pixels = to_pbgra(factory, &source, (w, h), (tw, th))?;
     Ok(ImageData::new(tw, th, pixels))
 }
+
+/// The biggest picture decoded from bytes: a side, and pixels in all.
+const MAX_SOURCE_SIDE: u32 = 16_384;
+const MAX_SOURCE_PIXELS: u64 = 64 << 20;
 
 unsafe fn source_size(src: &IWICBitmapSource) -> WinResult<(u32, u32)> {
     let (mut w, mut h) = (0u32, 0u32);
@@ -422,7 +432,7 @@ fn win32_code(hr: HRESULT) -> Option<u32> {
 
 /// True while `path` (or its share or drive) is backed off. Cheap (string
 /// work and two map lookups), so fine on the UI thread.
-fn net_blocked(path: &str) -> bool {
+pub(crate) fn net_blocked(path: &str) -> bool {
     let key = status_key(path);
     let root = net_root(path);
     let now = Instant::now();

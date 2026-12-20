@@ -253,6 +253,12 @@ pub fn drag_out(paths: &[String]) -> windows::core::Result<()> {
     unsafe {
         let mut pidls = Pidls(Vec::with_capacity(paths.len()));
         for p in paths {
+            // A share the thumbnails found unreachable: parsing its name
+            // would hold the island for as long as Windows waits on it.
+            if crate::services::imaging::net_blocked(p) {
+                crate::pinfo!("drag out: skipping {} (its share can't be reached)", poni_core::shelf::display_name(p));
+                continue;
+            }
             let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
             // Fails for files that were moved or deleted: skip those.
             match SHParseDisplayName(&HSTRING::from(p.as_str()), None, &mut pidl, 0, None) {
