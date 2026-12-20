@@ -124,8 +124,14 @@ pub fn parse_get(json: &str) -> Result<LrclibRecord, String> {
     serde_json::from_str(json).map_err(|e| e.to_string())
 }
 
+/// The search hits worth ranking: LRCLIB's own best come first.
+const MAX_HITS: usize = 50;
+
+/// Search hits; one that can't be read (a null name, an id that isn't a
+/// whole number) is passed over instead of failing the whole reply.
 pub fn parse_search(json: &str) -> Result<Vec<LrclibRecord>, String> {
-    serde_json::from_str(json).map_err(|e| e.to_string())
+    let rows: Vec<serde_json::Value> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().take(MAX_HITS).filter_map(|r| serde_json::from_value(r).ok()).collect())
 }
 
 /// Pick the best search hit: prefer synced lyrics, close duration and a

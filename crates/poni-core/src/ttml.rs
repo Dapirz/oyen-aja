@@ -46,12 +46,15 @@ pub fn parse_ttml(src: &str) -> Lyrics {
     for i in 0..lines.len() {
         let (begin, end, text) = &lines[i];
         out.push(LyricLine { time_s: begin.unwrap_or(0.0), text: text.clone() });
+        // (An end before its own begin is a broken stamp: no gap from it.)
         if let (Some(end), Some((Some(next), _, _))) = (end, lines.get(i + 1)) {
-            if next - end >= GAP_S {
+            if next - end >= GAP_S && *end > begin.unwrap_or(0.0) {
                 out.push(LyricLine { time_s: *end, text: String::new() });
             }
         }
     }
+    // In time order whatever the stamps said (stable: a gap stays after its line).
+    out.sort_by(|a, b| a.time_s.partial_cmp(&b.time_s).unwrap_or(std::cmp::Ordering::Equal));
     Lyrics { lines: out, synced: true }
 }
 
@@ -213,7 +216,9 @@ fn decode_entities(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let decoded = rest.find(';').filter(|&end| end <= 10).and_then(|end| {
+        // The `;` within the next few bytes only: searching the whole rest for
+        // every `&` was quadratic on a line of ampersands.
+        let decoded = rest.as_bytes().iter().take(11).position(|&b| b == b';').and_then(|end| {
             let name = &rest[1..end];
             let c = match name {
                 "amp" => Some('&'),
@@ -224,10 +229,13 @@ fn decode_entities(s: &str) -> String {
                 _ => name
                     .strip_prefix("#x")
                     .or_else(|| name.strip_prefix("#X"))
+                    .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
                     .map(|h| u32::from_str_radix(h, 16))
-                    .or_else(|| name.strip_prefix('#').map(|d| d.parse::<u32>()))
+                    .or_else(|| name.strip_prefix('#').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).map(|d| d.parse::<u32>()))
                     .and_then(|r| r.ok())
-                    .and_then(char::from_u32),
+                    .and_then(char::from_u32)
+                    // A NUL or other control character is no lyric.
+                    .filter(|c| !c.is_control() || *c == '\t' || *c == '\n'),
             };
             c.map(|c| (c, end))
         });
@@ -287,6 +295,19 @@ mod tests {
         // Timing on only some lines can't be trusted either.
         let partial = r#"<tt><body><p begin="1.0">First row</p><p>Second row</p></body></tt>"#;
         assert!(!parse_ttml(partial).synced);
+    }
+
+    #[test]
+    fn broken_stamps_and_odd_entities_stay_harmless() {
+        // An end before its begin makes no blank row in the middle of the line.
+        let l = parse_ttml(r#"<tt><body><p begin="10" end="5">aaa</p><p begin="20" end="25">bbb</p></body></tt>"#);
+        assert_eq!(l.line_index_at(12.0), Some(0));
+        assert!(l.lines.windows(2).all(|w| w[0].time_s <= w[1].time_s));
+        // A line of ampersands is read in linear time; NUL and "+65" aren't characters.
+        let amps = parse_ttml(&format!("<tt><body><p begin=\"1\">{}</p></body></tt>", "&".repeat(200_000)));
+        assert_eq!(amps.lines[0].text.len(), 200_000);
+        let odd = parse_ttml(r#"<tt><body><p begin="1">a&#x0;b&#+65;c</p></body></tt>"#);
+        assert_eq!(odd.lines[0].text, "a&#x0;b&#+65;c");
     }
 
     #[test]

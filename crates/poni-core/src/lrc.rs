@@ -60,6 +60,18 @@ impl Lyrics {
     }
 }
 
+/// What one LRC document may hold, however it was written: a song has a
+/// few hundred lines, a line a few repeats and a sentence. More is a broken
+/// or hostile reply (a line with half a million stamps, each copying its
+/// text, asked for terabytes); past these the rest is dropped.
+const MAX_LINES: usize = 5_000;
+const MAX_STAMPS_PER_LINE: usize = 32;
+const MAX_TEXT_CHARS: usize = 500;
+/// The `[offset:]` tag, in milliseconds, at most this far either way.
+const MAX_OFFSET_MS: f64 = 600_000.0;
+/// A stamp past this many minutes isn't in any song.
+const MAX_MINUTES: u32 = 600;
+
 /// Parse LRC text. Lines without timestamps are ignored when at least one
 /// timestamped line exists; otherwise the text is treated as plain lyrics.
 pub fn parse_lrc(src: &str) -> Lyrics {
@@ -75,11 +87,14 @@ pub fn parse_lrc(src: &str) -> Lyrics {
             let Some(end) = stripped.find(']') else { break };
             let inner = &stripped[..end];
             if let Some(t) = parse_stamp(inner) {
-                stamps.push(t);
+                if stamps.len() < MAX_STAMPS_PER_LINE {
+                    stamps.push(t);
+                }
             } else if let Some((key, val)) = inner.split_once(':') {
                 is_tag = true;
                 if key.trim().eq_ignore_ascii_case("offset") {
-                    offset_ms = val.trim().parse::<f64>().unwrap_or(0.0);
+                    // NaN or infinity would put every line at 0.
+                    offset_ms = val.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map_or(0.0, |v| v.clamp(-MAX_OFFSET_MS, MAX_OFFSET_MS));
                 }
             } else {
                 break;
@@ -87,13 +102,16 @@ pub fn parse_lrc(src: &str) -> Lyrics {
             rest = stripped[end + 1..].trim_start();
         }
         if stamps.is_empty() {
-            if !is_tag && !rest.is_empty() {
-                plain_rows.push(rest.to_string());
+            if !is_tag && !rest.is_empty() && plain_rows.len() < MAX_LINES {
+                plain_rows.push(clip(rest));
             }
             continue;
         }
-        let text = strip_word_timings(rest).trim().to_string();
+        let text = clip(strip_word_timings(rest).trim());
         for t in stamps {
+            if out.len() >= MAX_LINES {
+                break;
+            }
             out.push(LyricLine { time_s: t, text: text.clone() });
         }
     }
@@ -110,11 +128,21 @@ pub fn parse_lrc(src: &str) -> Lyrics {
     Lyrics { lines: out, synced: true }
 }
 
-/// `mm:ss`, `mm:ss.xx`, `mm:ss.xxx`, `mm:ss:xx` → seconds.
+/// At most [`MAX_TEXT_CHARS`] of a line.
+fn clip(s: &str) -> String {
+    match s.char_indices().nth(MAX_TEXT_CHARS) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s.to_string(),
+    }
+}
+
+/// `mm:ss`, `mm:ss.xx`, `mm:ss.xxx`, `mm:ss:xx` → seconds. Minutes past
+/// [`MAX_MINUTES`], seconds past 59 and fractions longer than 6 digits
+/// aren't times.
 fn parse_stamp(s: &str) -> Option<f64> {
     let s = s.trim();
     let (min, rest) = s.split_once(':')?;
-    let min: u32 = min.trim().parse().ok()?;
+    let min: u32 = min.trim().parse().ok().filter(|m| *m <= MAX_MINUTES)?;
     let (sec, frac) = match rest.find(['.', ':']) {
         Some(i) => (&rest[..i], Some(&rest[i + 1..])),
         None => (rest, None),
@@ -122,10 +150,10 @@ fn parse_stamp(s: &str) -> Option<f64> {
     if sec.is_empty() || !sec.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let sec: u32 = sec.parse().ok()?;
+    let sec: u32 = sec.parse().ok().filter(|s| *s < 60)?;
     let frac_s = match frac {
         Some(f) if !f.is_empty() => {
-            if !f.bytes().all(|b| b.is_ascii_digit()) {
+            if f.len() > 6 || !f.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let v: f64 = f.parse().ok()?;
@@ -207,6 +235,29 @@ mod tests {
         assert!(!l.synced);
         assert_eq!(l.lines.len(), 2);
         assert_eq!(l.line_index_at(5.0), None);
+    }
+
+    #[test]
+    fn a_hostile_document_is_held_to_a_song_s_size() {
+        // Half a million stamps on one long line: 32 lines, each cut short.
+        let src = format!("{}{}", "[00:01]".repeat(20_000), "a".repeat(200_000));
+        let l = parse_lrc(&src);
+        assert_eq!(l.lines.len(), MAX_STAMPS_PER_LINE);
+        assert!(l.lines.iter().all(|x| x.text.chars().count() == MAX_TEXT_CHARS));
+        let many = "[00:01]x\n".repeat(MAX_LINES + 10);
+        assert_eq!(parse_lrc(&many).lines.len(), MAX_LINES);
+        // An offset that isn't a finite number doesn't move every line to 0...
+        for tag in ["NaN", "inf", "1e400"] {
+            let l = parse_lrc(&format!("[offset:{tag}]\n[00:10.00]a\n[00:20.00]b\n"));
+            assert_eq!(l.lines[1].time_s, 20.0, "{tag}");
+        }
+        // ...and a huge one is held to ten minutes.
+        let l = parse_lrc("[offset:-99999999]\n[00:10.00]a\n");
+        assert_eq!(l.lines[0].time_s, 610.0);
+        // Times no song has.
+        assert!(parse_lrc("[4294967295:59.9]a\n").lines.is_empty() || !parse_lrc("[4294967295:59.9]a\n").synced);
+        assert!(!parse_lrc("[00:99.00]a\n").synced);
+        assert!(!parse_lrc(&format!("[00:00.{}]a\n", "9".repeat(400))).synced);
     }
 
     #[test]

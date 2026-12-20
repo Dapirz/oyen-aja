@@ -113,12 +113,17 @@ impl LyricsService {
     }
 
     fn queue(&self, s: &MediaSession, other: bool) {
+        fn clip(s: &str) -> String {
+            s.chars().take(300).collect()
+        }
         let job = Job {
             track_key: s.track_key.clone(),
+            // A page may name itself anything, at any length: the lookup
+            // works on a title's worth (the guessing is quadratic in it).
             query: TrackQuery {
-                title: s.title.clone(),
-                artist: s.artist.clone(),
-                album: s.album.clone(),
+                title: clip(&s.title),
+                artist: clip(&s.artist),
+                album: clip(&s.album),
                 duration_s: duration_secs(s.timeline.duration_s),
             },
             browser: nowplaying::is_browser(&s.app_id),

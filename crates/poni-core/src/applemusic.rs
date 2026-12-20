@@ -60,16 +60,27 @@ pub fn find_bundle_urls(html: &str) -> Vec<String> {
     out
 }
 
+/// Longer than this, a run of token characters is no developer token.
+const MAX_TOKEN_LEN: usize = 4096;
+
 /// The developer token in a script bundle: the JWT whose header names the
 /// web player's key (`WebPlayKid`), else any JWT issued for apple.com.
 pub fn find_developer_token(js: &str) -> Option<DevToken> {
+    let token_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.';
     let mut fallback: Option<DevToken> = None;
-    let mut rest = js;
-    while let Some(i) = rest.find("eyJ") {
-        let tail = &rest[i..];
-        let len = tail.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')).unwrap_or(tail.len());
-        let candidate = &tail[..len];
-        rest = &tail[3..];
+    let mut from = 0;
+    while let Some(off) = js[from..].find("eyJ") {
+        let start = from + off;
+        let len = js[start..].find(|c: char| !token_char(c)).unwrap_or(js.len() - start);
+        // A token is a whole run of its characters ("…" around it), so the
+        // next look starts after this run: going on 3 bytes at a time made
+        // a run of "eyJ" quadratic. No real token is this long.
+        from = start + len.max(3);
+        let starts_run = js[..start].chars().next_back().is_none_or(|c| !token_char(c));
+        if !starts_run || len > MAX_TOKEN_LEN {
+            continue;
+        }
+        let candidate = &js[start..start + len];
         let parts: Vec<&str> = candidate.split('.').collect();
         if parts.len() != 3 || parts.iter().any(|p| p.is_empty()) {
             continue;
@@ -272,6 +283,10 @@ mod tests {
         let t = find_developer_token(&format!("x='{other}'")).unwrap();
         assert_eq!(t.token, other);
         assert!(find_developer_token("no tokens here eyJ").is_none());
+        // A bundle of nothing but "eyJ" is read once, not over and over.
+        let t = std::time::Instant::now();
+        assert!(find_developer_token(&"eyJ".repeat(2_000_000)).is_none());
+        assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
 
         assert!(!dev_token_stale(&DevToken { token: "t".into(), expires_at: 1798583676 }, 1_790_000_000));
         assert!(dev_token_stale(&DevToken { token: "t".into(), expires_at: 1000 }, 1000 - 3600));
