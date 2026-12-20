@@ -956,6 +956,11 @@ impl Worker {
             let live = |t: &Tracked| t.aumid == a && !t.dead;
             self.sessions.iter().position(|t| live(t) && playback_status(&t.session) == PlaybackStatus::Playing).or_else(|| self.sessions.iter().position(live))
         });
+        // The island shows another app's song whose session is gone (closed
+        // during a site's sound): nothing to control, rather than the sound.
+        if shown.is_none() && app.is_some_and(|a| chosen.is_some_and(|i| self.sessions[i].aumid != a)) {
+            return;
+        }
         let Some(i) = shown.or(chosen) else { return };
         // The followed session's length and seek check don't apply to another.
         let followed = Some(i) == chosen;

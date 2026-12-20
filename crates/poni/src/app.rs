@@ -2519,6 +2519,14 @@ impl App {
                 // A site's sound (WhatsApp Web's ping) over a song: the song stays.
                 if let (Some(song), Some(s)) = (self.st.media.as_ref(), session.as_ref()) {
                     if song.holds_over(s) {
+                        // A waiting app whose own media turned into a site's
+                        // sound has nothing left to take over with.
+                        if self.media_wait.as_ref().is_some_and(|(w, _)| w.app_id == s.app_id) {
+                            self.media_wait = None;
+                            unsafe {
+                                let _ = KillTimer(self.hwnd, TIMER_MEDIA_WAIT);
+                            }
+                        }
                         return;
                     }
                     // Another app over a playing song waits a few seconds first.
