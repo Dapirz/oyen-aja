@@ -265,7 +265,19 @@ fn pid_of(hwnd: HWND) -> Option<u32> {
 /// the process can't be opened (a game guarded by anti-cheat refuses even
 /// the most limited access), so it still counts as itself.
 pub(crate) fn exe_path(pid: u32) -> Option<String> {
-    full_path(pid).or_else(|| exe_name(pid))
+    thread_local! {
+        /// The last process named from the snapshot: a guarded game is
+        /// looked up on every change in front, and the list is long.
+        static NAMED: std::cell::RefCell<(u32, String)> = const { std::cell::RefCell::new((0, String::new())) };
+    }
+    full_path(pid).or_else(|| {
+        if let Some(n) = NAMED.with_borrow(|(p, n)| (*p == pid && !n.is_empty()).then(|| n.clone())) {
+            return Some(n);
+        }
+        let n = exe_name(pid)?;
+        NAMED.with_borrow_mut(|c| *c = (pid, n.clone()));
+        Some(n)
+    })
 }
 
 fn full_path(pid: u32) -> Option<String> {

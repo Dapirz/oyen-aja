@@ -477,7 +477,10 @@ fn reevaluate(w: &Watch, hint: Option<HMONITOR>) -> Option<bool> {
         let class = if verdict.hwnd.is_invalid() { "-".to_string() } else { class_name(verdict.hwnd) };
         crate::pinfo!("fullscreen: {} (window class {class})", verdict.why);
     } else {
-        crate::pinfo!("fullscreen: monitor uncovered");
+        // What is in front now, to trace a game that blinks out of full screen.
+        let fg = w.fg.get();
+        let front = if fg.hwnd.is_invalid() { "no window".to_string() } else { format!("{}, spans {}", class_name(fg.hwnd), fg.spans) };
+        crate::pinfo!("fullscreen: monitor uncovered (in front: {front})");
     }
     Some(verdict.on)
 }
@@ -513,9 +516,20 @@ impl Verdict {
 /// 4. focus is on another monitor and the window that last made this monitor
 ///    full-screen still covers it.
 fn evaluate(w: &Watch, hint: Option<HMONITOR>) -> Verdict {
+    let front = unsafe { GetForegroundWindow() };
+    // No window in front: Windows is between two (a game hands the front to
+    // its overlay and back). Nothing has changed yet: the verdict stands,
+    // and the next foreground event judges again. Without this a game blinked
+    // out of full screen for a moment, raising and unlocking the island.
     let mon = island_monitor(w, hint);
     let rect = monitor_rect(mon);
-    let fg = track(w, unsafe { GetForegroundWindow() }, mon, rect.as_ref());
+    // (Only while the window that made it full-screen still covers the
+    // monitor: one that closed or minimized ends it at once.)
+    let kept = w.decided.get();
+    if front.is_invalid() && w.fullscreen.get() && !kept.is_invalid() && track(w, kept, mon, rect.as_ref()).covers {
+        return Verdict::on("no window in front for a moment", kept);
+    }
+    let fg = track(w, front, mon, rect.as_ref());
     w.fg.set(fg);
     if fg.covers {
         w.culprit.set(fg);

@@ -79,6 +79,9 @@ const OSD_LOOKS: u8 = 8;
 /// due (at most 6 hours ahead, then set again), only while there's one.
 const TIMER_AGENDA: usize = 14;
 const AGENDA_MAX_WAIT_MS: i64 = 6 * 3600 * 1000;
+/// A picked app back in front this soon after it left keeps Ctrl+Alt+I's
+/// unlock: an overlay or an IME took the front for a moment.
+const UNLOCK_GRACE_S: f64 = 2.0;
 /// Clipboard history: one-shot, set for when the first unpinned copy
 /// expires (at most 6 hours ahead, then set again), only while there is one.
 const TIMER_CLIP_EXPIRE: usize = 16;
@@ -535,6 +538,12 @@ pub struct App {
     /// full-screen app, a picked app); it locks again once that app leaves
     /// the front and comes back.
     auto_unlocked: bool,
+    /// The picked app that unlock was for (empty: a full-screen app).
+    unlocked_app: String,
+    /// The picked app that left the front while unlocked so, and when (mono
+    /// seconds): back within [`UNLOCK_GRACE_S`] (an overlay, an IME took the
+    /// front for a moment), it stays unlocked.
+    unlock_left: Option<(String, f64)>,
     /// The combination registered for the lock shortcut, if any.
     lock_hotkey: Option<LockKey>,
     /// Registering it failed (taken by another app) and was logged; the
@@ -807,6 +816,8 @@ impl App {
             front_locks: false,
             front_key: String::new(),
             auto_unlocked: false,
+            unlocked_app: String::new(),
+            unlock_left: None,
             lock_hotkey: None,
             lock_hotkey_failed: false,
             language_looks: 0,
@@ -830,6 +841,11 @@ impl App {
             self.sync_keys();
             self.sync_lock_hotkey();
             self.sync_front_reports();
+            // A picked app already in front locks at once, not at its next event.
+            if !self.st.settings.auto_lock_apps.is_empty() {
+                self.front_recheck();
+                self.lock_changed(false);
+            }
             // Reminders from now on (one missed while Hihu was closed is past).
             self.agenda_done = self.local_minute();
             self.agenda_schedule();
@@ -3072,6 +3088,8 @@ impl App {
             // locked again.
             self.island_locked = false;
             self.auto_unlocked = was;
+            self.unlocked_app = if was && self.front_locks { self.front_key.clone() } else { String::new() };
+            self.unlock_left = None;
         } else {
             self.island_locked = !was;
         }
@@ -3137,14 +3155,31 @@ impl App {
             return;
         }
         let Some(hit) = self.front_hit(hwnd) else { return };
+        let was = self.locked();
         if hit != self.front_locks {
-            let was = self.locked();
+            let now = clock::mono();
+            if !hit && self.auto_unlocked && self.front_locks {
+                self.unlock_left = Some((self.unlocked_app.clone(), now));
+            }
             self.front_locks = hit;
             self.note_front();
-            // A picked app left: Ctrl+Alt+I's unlock was for it.
+            // A picked app left: Ctrl+Alt+I's unlock was for it...
             self.auto_unlocked &= hit;
-            self.lock_changed(was);
+            // ...unless it is back a moment later.
+            if hit {
+                if let Some((app, at)) = self.unlock_left.take() {
+                    if app == self.front_key && now - at < UNLOCK_GRACE_S {
+                        self.auto_unlocked = true;
+                    }
+                }
+            }
+        } else if hit && self.auto_unlocked && !self.unlocked_app.is_empty() && self.front_key != self.unlocked_app {
+            // Another picked app: the unlock was for the one before.
+            self.auto_unlocked = false;
+        } else {
+            return;
         }
+        self.lock_changed(was);
     }
 
     /// Whether window `hwnd` is one of the picked apps; None for Hihu's own
@@ -3177,7 +3212,10 @@ impl App {
             Some(hit) => hit,
             None => !self.front_key.is_empty() && self.st.settings.auto_lock_apps.iter().any(|a| a.key == self.front_key),
         };
-        self.auto_unlocked &= self.front_locks;
+        // Ctrl+Alt+I's unlock is left alone here: under a full-screen app
+        // that isn't picked `front_locks` is false, and clearing it would
+        // lock the island again at the next pointer or event.
+        // `lock_changed` ends it once nothing locks.
         if self.front_locks != before {
             self.note_front();
         }
