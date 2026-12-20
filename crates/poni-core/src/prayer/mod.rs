@@ -354,16 +354,22 @@ impl Clock {
         }
     }
 
-    /// A Z line's offset and changes ("<UTC minute>=<offset> ...").
+    /// A Z line's offset and changes ("<UTC minute>=<offset> ..."). An
+    /// offset past 18 hours either way, a minute that overflows in seconds,
+    /// or changes out of order (they're looked up by halving) isn't a clock.
     fn parse(first: &str, changes: &str) -> Option<Clock> {
-        let first = first.parse().ok()?;
+        let offset = |s: &str| s.parse::<i32>().ok().filter(|o| o.abs() <= 18 * 60);
+        let first = offset(first)?;
         let changes: Vec<(i64, i32)> = changes
             .split_whitespace()
             .map(|c| {
                 let (at, off) = c.split_once('=')?;
-                Some((at.parse::<i64>().ok()? * 60, off.parse().ok()?))
+                Some((at.parse::<i64>().ok()?.checked_mul(60)?, offset(off)?))
             })
             .collect::<Option<_>>()?;
+        if changes.windows(2).any(|w| w[0].0 >= w[1].0) {
+            return None;
+        }
         Some(if changes.is_empty() { Clock::Fixed(first) } else { Clock::Changes(first, changes.into()) })
     }
 }

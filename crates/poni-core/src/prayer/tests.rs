@@ -777,3 +777,18 @@ fn muhammadiyah_matches_its_own_site_to_the_minute_or_within_one() {
     assert_eq!(far, 0, "{}", notes.join("\n"));
     assert!(exact >= 363, "only {exact} of {} to the minute:\n{}", MUHAMMADIYAH_PUBLISHED.len() * 6, notes.join("\n"));
 }
+
+#[test]
+fn a_world_file_with_a_point_off_the_earth_or_a_broken_clock_is_refused() {
+    let head = "Z\t0\tX\t0\t\nC\tGB\tUnited Kingdom\tmwl\ts\nB\t0\n";
+    for point in ["NaN\t1", "1\tinf", "91\t0", "0\t-181"] {
+        let text = format!("{head}P\tA\t\tGB\t\t{point}\t0\n");
+        assert!(World::parse(text).is_err(), "{point}");
+    }
+    let good = format!("{head}P\tA\t\tGB\t\t51.5\t-0.1\t0\n");
+    assert!(World::parse(good).unwrap().nearest(51.0, 0.0).is_some());
+    for clock in ["99999\t", "0\t9223372036854775807=60", "0\t200=60 100=0"] {
+        let text = format!("Z\t0\tX\t{clock}\nC\tGB\tUnited Kingdom\tmwl\ts\nB\t0\n");
+        assert!(World::parse(text).is_err(), "{clock}");
+    }
+}

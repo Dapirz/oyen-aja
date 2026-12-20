@@ -196,7 +196,7 @@ fn run(selftest_dir: Option<String>) -> Result<i32> {
     let helper = window::create_helper_window()?;
     pinfo!("windows created");
 
-    let (raw_settings, s_out): (Settings, _) = load_json(&paths::settings_path());
+    let (raw_settings, s_out): (Settings, _) = poni_core::store::load_json_lenient(&paths::settings_path());
     if let Some(m) = s_out.message() {
         pwarn!("settings: {m}");
     }
@@ -3409,8 +3409,8 @@ impl App {
     ///
     /// What was there is written first as "Hihu before import ….json", which
     /// Import never picks itself, so pressing it again doesn't undo itself
-    /// and the file stays to be moved back by hand. Files over 8 MB aren't
-    /// backups and are passed over.
+    /// and the file stays to be moved back by hand; when it can't be written,
+    /// nothing is replaced. Files over 8 MB aren't backups and are passed over.
     fn backup_import(&mut self) {
         const MAX_BACKUP: u64 = 8 << 20;
         let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(paths::backups_dir())
@@ -3427,7 +3427,16 @@ impl App {
         // Why the newest one was passed over, said when none will do.
         let mut why = None;
         let found = files.iter().find_map(|(_, p)| {
-            let read = std::fs::read_to_string(p).map_err(|_| "Couldn't read the backup").and_then(|t| poni_core::backup::read(&t));
+            // Read up to the cap, whatever the file grew to since it was listed.
+            let read = std::fs::File::open(p)
+                .and_then(|f| {
+                    use std::io::Read;
+                    let mut text = String::new();
+                    f.take(MAX_BACKUP + 1).read_to_string(&mut text).map(|_| text)
+                })
+                .map_err(|_| "Couldn't read the backup")
+                .and_then(|t| if t.len() as u64 > MAX_BACKUP { Err("That file isn't a Hihu backup") } else { Ok(t) })
+                .and_then(|t| poni_core::backup::read(&t));
             match read {
                 Ok(b) => Some((p, b)),
                 Err(w) => {
@@ -3451,7 +3460,16 @@ impl App {
                     .and_then(|_| poni_core::names::place(&tmp, &dir, &name, &[]));
                 if let Err(e) = &kept {
                     let _ = std::fs::remove_file(&tmp);
-                    pwarn!("backup: can't keep what's there first ({e})");
+                    pwarn!("backup: can't keep what's there first ({e}); nothing put back");
+                }
+                // Nothing is replaced that couldn't be kept aside first.
+                if kept.is_err() {
+                    self.st.ui.backup_note = Some("Not put back: the data there now couldn't be kept aside first".into());
+                    self.request_frame();
+                    if let Some(w) = self.settings_win.as_mut() {
+                        w.view.dirty = true;
+                    }
+                    return;
                 }
                 let before = self.st.settings.clone();
                 self.st.settings = b.settings;
@@ -3466,9 +3484,6 @@ impl App {
                     // came back only for this run.
                     pwarn!("backup: put back, but data.json can't be saved");
                     format!("Put back from {from}, but the data couldn't be saved")
-                } else if kept.is_err() {
-                    pinfo!("backup: put back, nothing kept aside");
-                    format!("Put back from {from} (the old data couldn't be kept aside)")
                 } else {
                     pinfo!("backup: put back");
                     format!("Put back from {from}; the old data is in \"{BEFORE_IMPORT}\"")

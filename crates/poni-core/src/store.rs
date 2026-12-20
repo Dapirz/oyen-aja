@@ -100,11 +100,44 @@ pub fn parse_json<T: DeserializeOwned>(text: &str) -> Result<T, String> {
 /// Load JSON from `path`; see the module docs and [`LoadOutcome`] for what
 /// happens to missing, damaged and unreadable files.
 pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> (T, LoadOutcome) {
+    load(path, false)
+}
+
+/// As [`load_json`], but a file whose values are all fine but a few (one of
+/// the wrong type, an edit by hand) keeps the rest: only those take their
+/// defaults, and the file as it was is moved aside. For settings, where one
+/// bad value used to put every setting back to its default.
+pub fn load_json_lenient<T: DeserializeOwned + Default>(path: &Path) -> (T, LoadOutcome) {
+    load(path, true)
+}
+
+/// No file of ours comes near this; one past it isn't read (nor saved over).
+const MAX_JSON: u64 = 64 << 20;
+
+fn load<T: DeserializeOwned + Default>(path: &Path, lenient: bool) -> (T, LoadOutcome) {
+    if fs::metadata(path).is_ok_and(|m| m.len() > MAX_JSON) {
+        let msg = format!("{} is too big to be ours; left it untouched and will not save over it", path.display());
+        return (T::default(), LoadOutcome::Unreadable(msg));
+    }
     let problem = match fs::read(path) {
         Ok(bytes) => match std::str::from_utf8(&bytes) {
             Ok(text) => match parse_json::<T>(text) {
                 Ok(v) => return (v, LoadOutcome::Loaded),
-                Err(e) => e,
+                Err(e) => {
+                    if let Some((v, dropped)) = lenient.then(|| parse_but(text)).flatten() {
+                        return match set_aside(path, unix_now()) {
+                            Ok(aside) => {
+                                let msg = format!("{} had values that couldn't be read ({}); they're back to their defaults, the rest kept; the file as it was is {}", path.display(), dropped.join(", "), aside.display());
+                                (v, LoadOutcome::Recovered(msg))
+                            }
+                            Err(err) => {
+                                let msg = format!("{} had values that couldn't be read ({}) and couldn't be moved aside ({err}); left it untouched and will not save over it", path.display(), dropped.join(", "));
+                                (v, LoadOutcome::Unreadable(msg))
+                            }
+                        };
+                    }
+                    e
+                }
             },
             Err(e) => format!("not valid UTF-8: {e}"),
         },
@@ -155,6 +188,27 @@ fn recover<T: DeserializeOwned + Default>(path: &Path, problem: &str) -> (T, Loa
             (restored.unwrap_or_default(), LoadOutcome::Unreadable(msg))
         }
     }
+}
+
+/// A JSON object read key by key: each one that would make it fail is left
+/// out. With the keys left out (at least one), or None when even that won't
+/// do (not an object, or a type that needs a key it lacks).
+fn parse_but<T: DeserializeOwned>(text: &str) -> Option<(T, Vec<String>)> {
+    let serde_json::Value::Object(all) = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()? else { return None };
+    // Read back from text, as the file is: `from_value` would build a
+    // second reader of the whole type into the exe (180 KB for Settings).
+    let parses = |m: &serde_json::Map<String, serde_json::Value>| serde_json::to_string(m).ok().and_then(|t| serde_json::from_str::<T>(&t).ok());
+    let mut kept = serde_json::Map::new();
+    let mut dropped = Vec::new();
+    for (k, v) in all {
+        kept.insert(k.clone(), v);
+        if parses(&kept).is_none() {
+            kept.remove(&k);
+            dropped.push(k);
+        }
+    }
+    let v = parses(&kept)?;
+    (!dropped.is_empty()).then_some((v, dropped))
 }
 
 fn read_parsed<T: DeserializeOwned>(path: &Path) -> Option<T> {
@@ -366,6 +420,27 @@ mod tests {
         // A store that never had water keeps no "water" key.
         save_json_atomic(&p, &Store::default()).unwrap();
         assert!(!fs::read_to_string(&p).unwrap().contains("water"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn one_bad_setting_keeps_the_rest() {
+        let d = tmpdir("lenient");
+        let p = d.join("settings.json");
+        let mut s = crate::settings::Settings::default();
+        s.music_clock = !s.music_clock;
+        let mut v = serde_json::to_value(&s).unwrap();
+        v["music_clock"] = serde_json::Value::Bool(s.music_clock);
+        v["hover_delay_ms"] = serde_json::json!("soon");
+        fs::write(&p, v.to_string()).unwrap();
+        let (back, outcome): (crate::settings::Settings, _) = load_json_lenient(&p);
+        assert!(matches!(&outcome, LoadOutcome::Recovered(m) if m.contains("hover_delay_ms")), "{outcome:?}");
+        assert_eq!(back.music_clock, s.music_clock, "the other values are kept");
+        assert_eq!(corrupt_files(&d).len(), 1, "the file as it was is kept aside");
+        // Not an object at all: as load_json does.
+        fs::write(&p, "{ broken").unwrap();
+        let (_, outcome): (crate::settings::Settings, _) = load_json_lenient(&p);
+        assert!(matches!(outcome, LoadOutcome::Recovered(_)));
         let _ = fs::remove_dir_all(&d);
     }
 

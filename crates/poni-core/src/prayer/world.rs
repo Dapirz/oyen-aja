@@ -99,6 +99,13 @@ pub struct Hit {
     pub order: usize,
 }
 
+/// A latitude and longitude that are on the Earth: NaN, infinity or a
+/// point past the poles isn't.
+fn point(lat: &str, lng: &str) -> Option<(f64, f64)> {
+    let (lat, lng) = (lat.parse::<f64>().ok()?, lng.parse::<f64>().ok()?);
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lng)).then_some((lat, lng))
+}
+
 impl World {
     /// No places (a file the website doesn't have: no city there).
     pub fn empty() -> World {
@@ -107,6 +114,10 @@ impl World {
 
     pub fn parse(text: String) -> Result<World, String> {
         let bad = |l: &str| format!("world places: bad line {:?}", l.chars().take(60).collect::<String>());
+        // The rows keep their place in the text as u32.
+        if u32::try_from(text.len()).is_err() {
+            return Err("world places: too big".into());
+        }
         let (mut zones, mut countries, mut aliases, mut big, mut rows) = (Vec::new(), Vec::new(), Vec::new(), 0, Vec::new());
         let mut at = 0usize;
         for line in text.split_inclusive('\n') {
@@ -152,8 +163,7 @@ impl World {
         let resolves = |f: [&str; 8]| {
             world.country(f[3]).is_some()
                 && f[7].parse::<usize>().is_ok_and(|z| z < world.zones.len())
-                && f[5].parse::<f64>().is_ok()
-                && f[6].parse::<f64>().is_ok()
+                && point(f[5], f[6]).is_some()
         };
         if let Some(i) = (0..world.rows.len()).find(|&i| !fields(world.line(i)).is_some_and(resolves)) {
             return Err(bad(world.line(i)));
@@ -185,7 +195,7 @@ impl World {
         let [_, name, _key, cc, region, lat_s, lng_s, zone] = fields(self.line(i))?;
         let country = self.country(cc)?;
         let clock = self.zones.get(zone.parse::<usize>().ok()?)?.clone();
-        let (lat, lng) = (lat_s.parse().ok()?, lng_s.parse().ok()?);
+        let (lat, lng) = point(lat_s, lng_s)?;
         Some(Place {
             id: format!("{ID_PREFIX}{lat_s},{lng_s}"),
             label: name.to_string(),
@@ -232,13 +242,15 @@ impl World {
         let mut best: Option<(usize, f64)> = None;
         for i in 0..self.rows.len() {
             let mut f = self.line(i).split('\t').skip(5);
-            let (Some(Ok(plat)), Some(Ok(plng))) = (f.next().map(str::parse::<f64>), f.next().map(str::parse::<f64>)) else { continue };
+            let (Some(a), Some(b)) = (f.next(), f.next()) else { continue };
+            let Some((plat, plng)) = point(a, b) else { continue };
             // Cheap reject before the trigonometry: a degree of latitude is 111 km.
             if best.is_some_and(|(_, d)| (plat - lat).abs() * 111.0 > d) {
                 continue;
             }
             let d = distance_km(lat, lng, plat, plng);
-            if best.is_none_or(|(_, b)| d < b) {
+            // (A NaN, never less than anything, would stay the best.)
+            if d.is_finite() && best.is_none_or(|(_, b)| d < b) {
                 best = Some((i, d));
             }
         }

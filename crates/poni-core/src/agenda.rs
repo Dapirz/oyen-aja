@@ -173,8 +173,9 @@ impl Due {
     pub fn next(&self) -> Option<Due> {
         use crate::datetime::civil_from_days;
         let want = self.anchor_day();
-        let months = |n: u16| {
-            let at = self.year * 12 + i32::from(self.month) - 1 + i32::from(n.max(1));
+        // In u32: "every 6000 years" in months is past u16.
+        let months = |n: u32| {
+            let at = self.year * 12 + i32::from(self.month) - 1 + n.max(1) as i32;
             let (y, m) = (at.div_euclid(12), (at.rem_euclid(12) + 1) as u8);
             (y, m, in_month(y, m, want))
         };
@@ -183,8 +184,8 @@ impl Due {
             Every::Once => return None,
             Every::Days(n) => civil_from_days(day + i64::from(n.max(1))),
             Every::Weeks(n) => civil_from_days(day + 7 * i64::from(n.max(1))),
-            Every::Months(n) => months(n),
-            Every::Years(n) => months(n.max(1) * 12),
+            Every::Months(n) => months(u32::from(n)),
+            Every::Years(n) => months(u32::from(n.max(1)) * 12),
         };
         let anchor = if matches!(self.every, Every::Months(_) | Every::Years(_)) && d != want { want } else { 0 };
         Some(Due { year, month, day: d, anchor, ..*self })
@@ -642,6 +643,13 @@ mod tests {
         let d: Due = serde_json::from_str(r#"{"year":2026,"month":1,"day":5}"#).unwrap();
         assert!(d.every.is_once());
         assert!(!serde_json::to_string(&d).unwrap().contains("every"));
+    }
+
+    #[test]
+    fn every_many_years_does_not_wrap() {
+        let d = Due { every: Every::Years(6000), ..Due::on(2026, 3, 1) };
+        let next = d.next().unwrap();
+        assert_eq!((next.year, next.month, next.day), (8026, 3, 1));
     }
 
     #[test]
