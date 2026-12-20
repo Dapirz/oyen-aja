@@ -143,8 +143,10 @@ pub fn reads(st: &AppState) -> bool {
 fn followed(st: &AppState) -> Option<&Lyrics> {
     let m = st.media.as_ref()?;
     let lyr = &st.lyrics;
-    // A song without a known length has no position to follow.
-    if !st.settings.lyrics || lyr.status != LyricsStatus::Found || lyr.track_key != m.track_key || !m.timeline.has_duration() {
+    // A song without a known length has no position to follow. A browser's
+    // media never sings on the closed island: a video or a tab's song keeps
+    // the compact island, out of the way (its lyrics stay on the Music page).
+    if !st.settings.lyrics || lyr.status != LyricsStatus::Found || lyr.track_key != m.track_key || !m.timeline.has_duration() || poni_core::nowplaying::is_browser(&m.app_id) {
         return None;
     }
     lyr.lyrics.as_ref().filter(|l| l.synced)

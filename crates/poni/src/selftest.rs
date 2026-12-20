@@ -486,6 +486,9 @@ enum Scene {
     AdzanMusic,
     VolumeMusic,
     CapsTimer,
+    /// A browser's tab playing a song whose lyrics were found, set to show
+    /// the title only as a track starts: the compact one-row island, no line.
+    BrowserMusic,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -551,7 +554,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 72] = [
+const SCENES: [Scene; 73] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -651,6 +654,7 @@ const SCENES: [Scene; 72] = [
     Scene::AdzanMusic,
     Scene::VolumeMusic,
     Scene::CapsTimer,
+    Scene::BrowserMusic,
 ];
 
 impl Scene {
@@ -722,6 +726,7 @@ impl Scene {
             Scene::AdzanMusic => "prayer-notice-music".into(),
             Scene::VolumeMusic => "volume-over-music".into(),
             Scene::CapsTimer => "caps-over-timer".into(),
+            Scene::BrowserMusic => "media-browser-compact".into(),
         }
     }
 
@@ -753,7 +758,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -2081,6 +2086,9 @@ impl SelfTest {
         };
         // A new song's title shows for its few seconds (held here).
         st.ui.peek_until = if scene == Scene::AsidePeek { now + 30.0 } else { 0.0 };
+        // A song without lyrics shows its title all along (the default),
+        // except in the browser scene: only as a new track starts.
+        st.settings.song_title_stays = scene != Scene::BrowserMusic;
         // The lyrics held three lines ahead (the hold runs from now on each step).
         st.ui.lyric_browse = if scene == Scene::LyricsBrowse { 3.0 } else { 0.0 };
         st.ui.lyric_browse_at = now;
@@ -2115,11 +2123,17 @@ impl SelfTest {
         }
 
         if scene.media_playing() {
-            let pos = if matches!(scene, Scene::MediaLyric | Scene::AsideLyric | Scene::PrayerOk | Scene::MessageOverMusic) { self.lyric_pos } else { TRACK_POS_S };
+            let pos = if matches!(scene, Scene::MediaLyric | Scene::AsideLyric | Scene::PrayerOk | Scene::MessageOverMusic | Scene::BrowserMusic) { self.lyric_pos } else { TRACK_POS_S };
             let timeline = Timeline::new(pos, TRACK_LEN_S, now, true);
             match st.media.as_mut() {
                 Some(m) if m.track_key == self.track_key => m.timeline = timeline,
                 _ => st.media = Some(self.media_session(timeline)),
+            }
+            // The same song, from Brave in the browser scene.
+            if let Some(m) = st.media.as_mut() {
+                let (id, name) = if scene == Scene::BrowserMusic { ("Brave", "Brave") } else { ("Spotify.exe", "Spotify") };
+                m.app_id = id.into();
+                m.app_name = name.into();
             }
             if st.lyrics.track_key != self.track_key || st.lyrics.status != LyricsStatus::Found {
                 st.lyrics = self.lyrics.clone();
@@ -2713,6 +2727,13 @@ impl SelfTest {
         }
         if scene == Scene::MediaLyric {
             checks.push(lyric_line_check(&app.st));
+        }
+        if scene == Scene::BrowserMusic {
+            // No line from a browser; the two-row themes rest in one short row.
+            let body = app.island_body();
+            let sings = crate::pill::lyric::sings(&app.st);
+            let small = !crate::smoke::two_rows(&app.st) || (body.w <= 160.0 && body.h <= 40.5);
+            checks.push(check("browser-compact", !sings && small, format!("sings {sings}, {:.0}x{:.0} DIP", body.w, body.h)));
         }
         if matches!(scene, Scene::LyricsOther | Scene::LyricsOtherLooking) {
             // Its button by the credit; none while it looks.

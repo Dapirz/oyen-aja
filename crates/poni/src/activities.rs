@@ -1450,6 +1450,32 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_s_media_and_a_song_without_lyrics_keep_the_island_compact() {
+        let media = Mode::Activity(Activity::Media);
+        let lrc = "[00:10.00]Paper lanterns on the line\n[00:14.00]Count the windows\n";
+        // A browser's tab with lyrics found: no line on the closed island.
+        let mut tab = playing(Some(lrc));
+        tab.media.as_mut().unwrap().app_id = "Brave".into();
+        assert!(!crate::pill::lyric::sings(&tab), "a browser never sings closed");
+        assert_eq!(geom(&media, &tab).w, MEDIA_W);
+        // Two rows: a song without lyrics (or a browser's) is one row, only as
+        // wide as the art, the time and the bars, far narrower than a line.
+        for mut st in [playing(None), tab] {
+            st.settings.music_two_rows = true;
+            // Set to show the title only when a new track starts (the user's choice).
+            st.settings.song_title_stays = false;
+            st.ui.peek_until = f64::NEG_INFINITY;
+            let g = geom(&media, &st);
+            assert!(g.w <= 160.0 && g.h == 40.0, "{} x {}", g.w, g.h);
+        }
+        // An app's song that sings still gets its two rows.
+        let mut sung = playing(Some(lrc));
+        sung.settings.music_two_rows = true;
+        assert!(crate::pill::lyric::sings(&sung));
+        assert!(geom(&media, &sung).h >= 60.0);
+    }
+
+    #[test]
     fn music_with_readings_is_two_rows_tall_in_every_theme() {
         use poni_core::romanize::Ruby;
         use poni_core::settings::Theme;
