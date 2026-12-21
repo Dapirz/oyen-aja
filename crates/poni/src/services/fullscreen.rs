@@ -73,6 +73,21 @@ const SHELL_CLASSES: [&str; 8] = [
     "XamlExplorerHostIslandWindow",
 ];
 
+/// The Snipping Tool's overlay (Win+Shift+S, Print Screen): a tool window
+/// over the whole monitor while an area is picked. The shell calls it a
+/// full-screen app, so it locked or hid the island for each snip, and the
+/// island was raised over its toolbar. The style is asked too: another
+/// app's window of that class, a real one, still counts.
+const SNIP_CLASS: &str = "XamlWindow";
+
+fn is_snip(class: &str, ex: u32) -> bool {
+    class == SNIP_CLASS && is_overlay(ex)
+}
+
+fn ex_style(hwnd: HWND) -> u32 {
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 }
+}
+
 /// Pop-ups that may sit above the island: menus, tooltips and the shell's
 /// flyouts (Start and Search, the tray overflow, taskbar thumbnails).
 const POPUP_CLASSES: [&str; 7] = [
@@ -595,7 +610,7 @@ fn spans(w: &Watch, hwnd: HWND, mon: &RECT) -> bool {
         }
     }
     let class = class_name(hwnd);
-    !SHELL_CLASSES.contains(&class.as_str())
+    !SHELL_CLASSES.contains(&class.as_str()) && !is_snip(&class, ex_style(hwnd))
 }
 
 /// Maximized or framed (caption / sizing border): an ordinary app window.
@@ -658,7 +673,7 @@ pub fn window_above(island: HWND) -> Option<String> {
             continue;
         }
         let class = class_name(hwnd);
-        if SHELL_CLASSES.contains(&class.as_str()) || POPUP_CLASSES.contains(&class.as_str()) {
+        if SHELL_CLASSES.contains(&class.as_str()) || POPUP_CLASSES.contains(&class.as_str()) || is_snip(&class, ex_style(hwnd)) {
             continue;
         }
         return Some(class);
@@ -739,7 +754,7 @@ fn at_top(w: &Watch, hwnd: HWND, band: &RECT) -> Option<[i32; 4]> {
         let mut r = RECT::default();
         GetWindowRect(hwnd, &mut r).ok()?;
         let place = clip(&r, band)?;
-        if is_overlay(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32) {
+        if is_overlay(ex_style(hwnd)) {
             return None;
         }
         let mut pid = 0u32;
@@ -870,6 +885,13 @@ mod tests {
         for ex in [WS_EX_TRANSPARENT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT] {
             assert!(is_overlay(ex.0), "{:#x}", ex.0);
         }
+    }
+
+    #[test]
+    fn the_snipping_overlay_is_no_full_screen_app() {
+        assert!(is_snip("XamlWindow", 0x0020_0188)); // as Windows 11 25H2 makes it
+        assert!(!is_snip("XamlWindow", 0x0000_0100), "an ordinary window of that class");
+        assert!(!is_snip("UnrealWindow", 0x0020_0188));
     }
 
     #[test]
