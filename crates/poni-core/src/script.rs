@@ -128,11 +128,54 @@ pub fn is_text_file(path: &str) -> bool {
     matches!(ext.as_deref(), Some("txt" | "text" | "md" | "markdown"))
 }
 
+/// Characters per spoken word in writing without spaces (Japanese, Chinese, Thai).
+const CHARS_PER_WORD: usize = 2;
+
+/// Writing that runs on without spaces: Thai, Lao, Burmese, Khmer, kana, CJK
+/// and the full-width forms (Korean has spaces).
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}' | '\u{3000}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// How many words a run of text without a space is read as.
+fn weight(run: &str) -> usize {
+    let n = run.chars().filter(|c| unspaced(*c)).count();
+    n.div_ceil(CHARS_PER_WORD).max(1)
+}
+
+/// Marks that stay with the character before them (Thai vowels and tones,
+/// kana marks, closing punctuation), so no line starts with one.
+fn trails(c: char) -> bool {
+    matches!(c, '\u{0E30}'..='\u{0E3A}' | '\u{0E45}'..='\u{0E4E}' | '\u{0EB0}'..='\u{0EBC}' | '\u{0EC8}'..='\u{0ECD}' | '\u{102B}'..='\u{103E}' | '\u{17B6}'..='\u{17D3}' | '\u{3099}'..='\u{309C}' | '\u{30FC}')
+        || "\u{3001}\u{3002}\u{300D}\u{300F}\u{3011}\u{FF01}\u{FF09}\u{FF0C}\u{FF0E}\u{FF1F}".contains(c)
+}
+
+/// `word` in pieces no wider than `width`, when it's writing without spaces;
+/// anything else (a web address) stays whole.
+fn pieces<'a>(word: &'a str, w: f32, width: f32, measure: &mut impl FnMut(&str) -> f32) -> Vec<(&'a str, f32)> {
+    if w <= width || !word.chars().any(unspaced) {
+        return vec![(word, w)];
+    }
+    let mut out = Vec::new();
+    let (mut from, mut cur_w) = (0, 0.0);
+    for (i, c) in word.char_indices() {
+        let cw = measure(&word[i..i + c.len_utf8()]);
+        if i > from && cur_w + cw > width && !trails(c) {
+            out.push((&word[from..i], cur_w));
+            (from, cur_w) = (i, 0.0);
+        }
+        cur_w += cw;
+    }
+    out.push((&word[from..], cur_w));
+    out
+}
+
 /// Cut a [`clean`] script into lines no wider than `width`, breaking
 /// between words. `measure` gives a piece of text's width in the same units;
 /// each word is measured on its own and a space as the difference between
 /// "a a" and "aa". A word wider than the line gets a line to itself (the
-/// island clips it).
+/// island clips it), unless it's writing without spaces, which breaks between
+/// characters.
 pub fn wrap(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<Line> {
     let space = (measure("a a") - measure("aa")).max(0.0);
     let mut lines: Vec<Line> = Vec::new();
@@ -142,22 +185,27 @@ pub fn wrap(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> Vec
         for row in para.split('\n') {
             let mut cur = String::new();
             let (mut cur_w, mut cur_words, mut first) = (0.0f32, 0usize, word_no);
+            let mut runs: Vec<(&str, f32, bool)> = Vec::new();
             for word in row.split(' ').filter(|w| !w.is_empty()) {
                 let w = measure(word);
+                runs.extend(pieces(word, w, width, &mut measure).into_iter().enumerate().map(|(i, (p, pw))| (p, pw, i == 0)));
+            }
+            for (word, w, spaced) in runs {
+                let space = if spaced { space } else { 0.0 };
                 if cur_words > 0 && cur_w + space + w > width {
                     lines.push(Line { text: std::mem::take(&mut cur), words: cur_words, first_word: first, para_end: false });
                     (cur_w, cur_words) = (0.0, 0);
                 }
                 if cur_words == 0 {
                     first = word_no;
-                } else {
+                } else if spaced {
                     cur.push(' ');
                     cur_w += space;
                 }
                 cur.push_str(word);
                 cur_w += w;
-                cur_words += 1;
-                word_no += 1;
+                cur_words += weight(word);
+                word_no += weight(word);
             }
             if cur_words > 0 {
                 lines.push(Line { text: cur, words: cur_words, first_word: first, para_end: false });
@@ -374,6 +422,18 @@ mod tests {
         assert_eq!(lines.iter().map(|l| l.words).collect::<Vec<_>>(), [3, 2, 1, 2]);
         assert_eq!(lines.iter().map(|l| l.para_end).collect::<Vec<_>>(), [false, false, true, true]);
         assert!(lines.iter().all(|l| chars(&l.text) <= 13.0));
+    }
+
+    #[test]
+    fn wrap_breaks_writing_without_spaces_between_characters() {
+        let text: String = "\u{3042}".repeat(25);
+        let lines = wrap(&text, 10.0, chars);
+        assert_eq!(lines.iter().map(|l| l.text.chars().count()).collect::<Vec<_>>(), [10, 10, 5]);
+        assert_eq!(lines.iter().map(|l| l.words).collect::<Vec<_>>(), [5, 5, 3]);
+        assert_eq!(lines.iter().map(|l| l.first_word).collect::<Vec<_>>(), [0, 5, 10]);
+        // A closing mark doesn't start a line.
+        let text = format!("{}\u{3002}{}", "\u{3042}".repeat(10), "\u{3042}".repeat(3));
+        assert!(wrap(&text, 10.0, chars)[1].text.starts_with('\u{3042}'));
     }
 
     #[test]

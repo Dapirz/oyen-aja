@@ -308,31 +308,32 @@ fn history_text(hwnd: HWND) -> Option<String> {
 }
 
 /// Put `text` on the clipboard as `CF_UNICODETEXT` (`hwnd` becomes the owner).
-pub fn set_text(hwnd: HWND, text: &str) {
+/// False when the clipboard couldn't be set (another app holds it).
+pub fn set_text(hwnd: HWND, text: &str) -> bool {
     let mut units: Vec<u16> = text.encode_utf16().take(MAX_TEXT_UNITS).collect();
     trim_split_surrogate(&mut units);
     units.push(0);
 
     // A failed open is logged by the guard.
-    let Some(_open) = OpenGuard::open(hwnd) else { return };
+    let Some(_open) = OpenGuard::open(hwnd) else { return false };
     unsafe {
         if let Err(e) = EmptyClipboard() {
             crate::pwarn!("clipboard: EmptyClipboard failed ({e})");
-            return;
+            return false;
         }
         let bytes = units.len() * std::mem::size_of::<u16>();
         let mem = match GlobalAlloc(GMEM_MOVEABLE, bytes) {
             Ok(m) => m,
             Err(e) => {
                 crate::pwarn!("clipboard: GlobalAlloc({bytes}) failed ({e})");
-                return;
+                return false;
             }
         };
         let dst = GlobalLock(mem) as *mut u16;
         if dst.is_null() {
             crate::pwarn!("clipboard: GlobalLock failed ({})", windows::core::Error::from_win32());
             let _ = GlobalFree(mem);
-            return;
+            return false;
         }
         std::ptr::copy_nonoverlapping(units.as_ptr(), dst, units.len());
         // Returns FALSE once the lock count reaches zero; that is success.
@@ -342,8 +343,10 @@ pub fn set_text(hwnd: HWND, text: &str) {
             crate::pwarn!("clipboard: SetClipboardData failed ({e})");
             // GlobalFree's wrapper reports success as an error (it returns NULL); ignore it.
             let _ = GlobalFree(mem);
+            return false;
         }
     }
+    true
 }
 
 /// An open clipboard; closed on drop.

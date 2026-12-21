@@ -179,6 +179,8 @@ pub(crate) struct Anim {
     sig: Option<Sig>,
     /// Column width and DPI scale the measurements below were made at.
     env: (u32, u32),
+    /// `LyricsState::content` of the lines they were made from.
+    content: u64,
     /// (row, size × 4) → measured (width, height) of a wrapped lyric line.
     sizes: HashMap<(usize, u16), (f32, f32)>,
     /// (row, size × 4) → where the pieces of a pronounced line go.
@@ -411,7 +413,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     if has_dur {
         let seekable = m.can_seek;
         let hover = seekable && ui.hovered(Rect::new(bar.x, bar.y - 6.0, bar.w, bar.h + 12.0));
-        let scrub = ui.progress_bar(wid("media_seek"), bar, tl.progress_at(now), accent, seekable);
+        let scrub = ui.progress_bar(wid_n("media_seek", wid(&m.track_key)), bar, tl.progress_at(now), accent, seekable);
         if scrub.began {
             // A drag starts: the player can get ready for the seek meanwhile.
             acts.push(MediaCmd::Prepare);
@@ -681,8 +683,9 @@ pub(crate) fn draw_lyrics(
         a.scroll_vel = 0.0;
     }
     let env = (col.w.to_bits(), ctx.scale.to_bits());
-    if a.env != env || a.sizes.len() + a.rubies.len() > MAX_CACHE {
+    if a.env != env || a.content != lyr.content || a.sizes.len() + a.rubies.len() > MAX_CACHE {
         a.env = env;
+        a.content = lyr.content;
         a.sizes.clear();
         a.rubies.clear();
     }

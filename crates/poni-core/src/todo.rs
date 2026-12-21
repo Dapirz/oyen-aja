@@ -31,6 +31,14 @@ impl Default for TaskList {
     }
 }
 
+impl Task {
+    /// Open, and its reminder has come by the local minute `now` (or it has
+    /// none): what a reminder on show can still check off.
+    pub fn reminded_by(&self, now: i64) -> bool {
+        !self.done && self.due.and_then(|d| d.remind_at()).is_none_or(|at| at <= now)
+    }
+}
+
 impl TaskList {
     /// Add a task; returns its id, or `None` for blank text / a full list.
     pub fn add(&mut self, text: &str, now_unix: i64) -> Option<u64> {

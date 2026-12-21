@@ -63,6 +63,18 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    /// The clock reads `now`. Set back (it was wrong, now it's right), what
+    /// was counted up to the old time no longer bounds the new one: the next
+    /// cut would add the whole jump to the app in front.
+    pub fn clock(&mut self, now: i64) {
+        if now < self.edge {
+            self.edge = now;
+            if let Some(s) = self.cur.as_mut() {
+                s.since = s.since.min(now);
+            }
+        }
+    }
+
     /// End the stretch under way at `now` (unix seconds), its time going to
     /// its app. True when anything was added.
     pub fn close(&mut self, usage: &mut Usage, now: i64) -> bool {
@@ -423,6 +435,20 @@ mod tests {
         assert_eq!(u.total("2026-11-23"), 300);
         // Nothing open: nothing to add.
         assert!(!t.close(&mut u, 500));
+    }
+
+    #[test]
+    fn a_clock_set_back_adds_no_time() {
+        let chrome = Front { key: "chrome.exe".into(), name: "Google Chrome".into(), path: "C:\\chrome.exe".into() };
+        let mut t = Tracker::default();
+        let mut u = Usage::default();
+        // Five hours ahead, then right: only the real minute after it counts.
+        t.open(Some(chrome.clone()), 18_100, "d");
+        t.clock(100);
+        t.cut(&mut u, Some(chrome.clone()), 100, 0, "d");
+        t.clock(160);
+        t.cut(&mut u, Some(chrome), 160, 0, "d");
+        assert_eq!(u.total("d"), 60);
     }
 
     #[test]

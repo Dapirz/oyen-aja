@@ -40,6 +40,18 @@ pub struct MediaSession {
     pub track_key: String,
 }
 
+impl PageUiState {
+    /// Today's edit ended (saved or not): the next thing added there starts
+    /// from the usual choices, not the edited one's.
+    pub fn end_cal_edit(&mut self) {
+        self.cal_editing = None;
+        self.cal_time = None;
+        self.cal_remind = None;
+        self.cal_every = poni_core::agenda::Every::Once;
+        self.cal_task = false;
+    }
+}
+
 impl MediaSession {
     pub fn make_track_key(title: &str, artist: &str, album: &str) -> String {
         format!("{title}\u{1}{artist}\u{1}{album}")
@@ -102,6 +114,25 @@ pub struct LyricsState {
     /// The song was looked up again once its length arrived (it was asked
     /// for before the player reported one); not done twice per track.
     pub dur_rechecked: bool,
+    /// What the lines and their readings say, as one number
+    /// ([`LyricsState::note_content`]): another copy of the same song's
+    /// lyrics is measured anew.
+    pub content: u64,
+}
+
+impl LyricsState {
+    /// Work `content` out for the lyrics and readings now here.
+    pub fn note_content(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for l in self.lyrics.iter().flat_map(|l| &l.lines) {
+            l.text.hash(&mut h);
+        }
+        for r in self.ruby.iter().flatten() {
+            (&r.text, &r.roman).hash(&mut h);
+        }
+        self.content = h.finish();
+    }
 }
 
 impl Default for LyricsState {
@@ -115,6 +146,7 @@ impl Default for LyricsState {
             wants_ja_readings: false,
             other_note: String::new(),
             dur_rechecked: false,
+            content: 0,
         }
     }
 }
@@ -280,8 +312,8 @@ pub struct PageUiState {
     pub cal_time: Option<u16>,
     /// What the add line makes: an event (false) or a task due that day.
     pub cal_task: bool,
-    /// The Tasks page's due day for the next task, in days from today (None: no date).
-    pub task_due: Option<u16>,
+    /// The Tasks page's due day for the next task, in days since 1970 (None: no date).
+    pub task_due: Option<i64>,
     /// The Tasks page shows its month to pick the due day from, at this
     /// month (None: closed).
     pub task_pick_month: Option<(i32, u8)>,
@@ -732,7 +764,13 @@ impl AppState {
     /// read this, so they always agree on which prayer it is.
     pub fn prayer_countdown_due(&self) -> Option<(PrayerMoment, i64)> {
         let site = self.prayer_site()?;
-        poni_core::prayer::countdown(&site, self.prayer_now(), self.settings.prayer.remind_before_min).filter(|(m, _)| self.prayer.countdown_ok != Some(m.at))
+        poni_core::prayer::countdown(&site, self.prayer_now(), self.settings.prayer.remind_before_min).filter(|(m, _)| {
+            // OK on Ramadan's Imsak countdown: Subuh's, which may have begun
+            // too, doesn't take its place before Imsak.
+            let imsak = m.at - poni_core::prayer::IMSAK_BEFORE_SUBUH_MIN * 60;
+            let ok = self.prayer.countdown_ok;
+            ok != Some(m.at) && !(m.prayer == poni_core::prayer::Prayer::Subuh && ok == Some(imsak) && self.prayer_now() < imsak)
+        })
     }
 
     /// The prayer clock, UTC seconds (the self-test moves it).
@@ -805,12 +843,16 @@ impl AppState {
     /// Show `n` now or, while a full-screen app hides the island (`hidden`), keep
     /// it for when the island is back (`held`, shown then if no older than
     /// `HELD_MAX_S`). One notice waits at a time, and one already waiting stays.
-    pub fn show_or_hold(&mut self, n: Notice, hidden: bool) {
+    /// False when an earlier held one keeps its place and `n` goes.
+    pub fn show_or_hold(&mut self, n: Notice, hidden: bool) -> bool {
         if !hidden {
             self.notice = Some(n);
         } else if self.held.as_ref().is_none_or(|(_, at)| self.now - at > HELD_MAX_S) {
             self.held = Some((n, self.now));
+        } else {
+            return false;
         }
+        true
     }
 
     pub fn cmd(&mut self, c: Command) {

@@ -276,21 +276,6 @@ pub fn of(theme: Theme) -> &'static Look {
     }
 }
 
-/// The theme's look on a screen where the island wraps a camera notch (the
-/// Mac app on a MacBook): the island meets black hardware there, so Glass
-/// is the dark glass (with a black strip where it touches the notch, drawn
-/// by the Mac app). Pill and Diorama float below the notch and keep their
-/// looks.
-pub fn around_notch(theme: Theme) -> &'static Look {
-    match theme {
-        Theme::Classic => &CLASSIC,
-        Theme::Smoke => &SMOKE,
-        Theme::Glass => &GLASS_DARK,
-        Theme::Pill => &PILL,
-        Theme::Diorama => &DIORAMA_DAY,
-    }
-}
-
 /// The Diorama look by day (`false`) or at night, as the picture in its
 /// resting pill shows.
 pub fn diorama(night: bool) -> &'static Look {
@@ -357,16 +342,9 @@ mod tests {
     }
 
     #[test]
-    fn around_a_notch_glass_is_dark() {
-        assert_eq!(*around_notch(Theme::Classic), CLASSIC);
-        assert_eq!(*around_notch(Theme::Glass), GLASS_DARK);
-    }
-
-    #[test]
     fn pill_floats_and_paints_like_classic() {
         assert_eq!(PILL.shape, Shape::Pill);
         assert_eq!(*of(Theme::Pill), PILL);
-        assert_eq!(*around_notch(Theme::Pill), PILL);
         for look in [&CLASSIC, &GLASS_DARK, &GLASS_LIGHT] {
             assert_eq!(look.shape, Shape::Notch);
         }
@@ -395,7 +373,6 @@ mod tests {
     #[test]
     fn diorama_floats_by_day_and_at_night_in_its_frame() {
         assert_eq!(*of(Theme::Diorama), DIORAMA_DAY);
-        assert_eq!(*around_notch(Theme::Diorama), DIORAMA_DAY);
         assert_eq!(*diorama(false), DIORAMA_DAY);
         assert_eq!(*diorama(true), DIORAMA_NIGHT);
         for look in [&DIORAMA_DAY, &DIORAMA_NIGHT] {

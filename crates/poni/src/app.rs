@@ -148,6 +148,25 @@ thread_local! {
 pub enum Deferred {
     DragOut(Vec<String>),
     Menu(POINT),
+    /// One of the Settings window's menus.
+    Pick(Pick),
+}
+
+/// What a row of one of those menus sets.
+#[derive(Clone, Debug)]
+enum Picked {
+    LockApp(poni_core::settings::LockApp),
+    LockKey(LockKey),
+    /// None: the last open tab.
+    StartPage(Option<PageKind>),
+}
+
+/// A menu of choices in the Settings window.
+#[derive(Clone, Copy, Debug)]
+pub enum Pick {
+    LockApps,
+    LockKey,
+    StartPage,
 }
 
 pub fn main_entry() -> i32 {
@@ -158,22 +177,32 @@ pub fn main_entry() -> i32 {
         let _ = std::fs::remove_dir_all(&home);
         std::env::set_var("PONI_HOME", &home);
     }
-    crate::plog::init(paths::log_path());
-    pinfo!("Hihu {} starting (args: {:?})", env!("CARGO_PKG_VERSION"), &args[1..]);
-    std::panic::set_hook(Box::new(|info| {
-        perror!("panic: {info}");
-    }));
-
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     // Single instance (the self-test may run next to a normal instance).
+    // Before the log: a second start mustn't roll over the file the running
+    // copy writes to.
     let mutex_name = if selftest_dir.is_some() { w!("Local\\Hihu.Island.SelfTest") } else { w!("Local\\Hihu.Island") };
     let _mutex = unsafe { CreateMutexW(None, true, mutex_name) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        pinfo!("another instance is running; exiting");
         return 0;
     }
+    crate::plog::init(paths::log_path());
+    pinfo!("Hihu {} starting (args: {:?})", env!("CARGO_PKG_VERSION"), &args[1..]);
+    let selftest = selftest_dir.is_some();
+    std::panic::set_hook(Box::new(move |info| {
+        perror!("panic: {info}");
+        // A panic in the island's own thread ends Hihu without Quit's clean-up
+        // (it can't unwind out of a window procedure): give Windows its
+        // notification banners and its volume and brightness bar back here.
+        // On another thread Hihu goes on, and so does what it took.
+        if !selftest && std::thread::current().name() == Some("main") {
+            services::banners::Banners::load().set(&Default::default());
+            services::osd::restore();
+        }
+    }));
+
     if let Err(e) = unsafe { OleInitialize(None) } {
         perror!("OleInitialize failed: {e}");
         return 2;
@@ -360,6 +389,17 @@ fn run_deferred(d: Deferred) {
                 }
             });
         }
+        Deferred::Pick(what) => {
+            // The menu runs a message loop of its own: the app isn't borrowed
+            // meanwhile, so the island, the volume keys and a sign-out go on.
+            let Some(Some((owner, choices, labels))) = with_app(|app| app.pick_choices(what)) else { return };
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+            }
+            let chosen = tray::pick(owner, pt, &labels);
+            with_app(|app| app.picked(chosen.and_then(|i| choices.get(i)).cloned()));
+        }
     }
 }
 
@@ -482,6 +522,9 @@ pub struct App {
     exit_code: i32,
     /// Settings as last written to disk (to diff page-made changes).
     saved_settings: Settings,
+    /// Settings as the app last acted on them: the same as the saved ones
+    /// unless settings.json can't be written.
+    applied_settings: Settings,
     /// False when the file existed but couldn't be read: never overwrite it.
     settings_writable: bool,
     store_writable: bool,
@@ -574,10 +617,14 @@ pub struct App {
     /// The app whose waiting media is now let through.
     media_let: Option<String>,
     /// Reminders put off for 10 minutes: when (local minute), the notice's
-    /// words, the task. In memory only.
-    snoozed: Vec<(i64, String, String, Option<u64>)>,
+    /// words, the task (None: an event) and either's id. In memory only.
+    snoozed: Vec<(i64, String, String, Option<u64>, u64)>,
     /// screentime.json could be read (or wasn't there): it may be saved.
     screen_writable: bool,
+    /// The apps whose icons were asked for since Screen time came on.
+    icons_asked: std::collections::HashSet<String>,
+    /// The event or task the reminder on show is for (its "10 min").
+    reminded: u64,
 }
 
 /// The island window: position and size in screen pixels.
@@ -795,6 +842,7 @@ impl App {
             taskbar_created_msg,
             selftest,
             exit_code: 0,
+            applied_settings: saved_settings.clone(),
             saved_settings,
             settings_writable,
             store_writable,
@@ -837,6 +885,8 @@ impl App {
             media_wait: None,
             media_let: None,
             snoozed: Vec::new(),
+            icons_asked: Default::default(),
+            reminded: 0,
             screen_writable: true,
         })
     }
@@ -1189,6 +1239,7 @@ impl App {
 
     /// Write settings only when they changed and the file is safe to overwrite.
     fn save_settings(&mut self) {
+        self.applied_settings = self.st.settings.clone();
         if self.st.settings == self.saved_settings {
             return;
         }
@@ -1277,6 +1328,8 @@ impl App {
 
     fn handle_island_msg(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
         match msg {
+            // The helper's, posted here again after a nested loop missed them (`with_app`).
+            WM_APP_TRAY | WM_APP_APPBAR => self.handle_helper(msg, wp, lp, deferred),
             WM_APP_FRAME => {
                 // Clear `pending` after the frame so a slow frame can't keep the
                 // queue permanently non-empty (which starves WM_TIMER).
@@ -1618,6 +1671,9 @@ impl App {
     }
 
     fn handle_helper(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
+        // The pop-ups shown from here end some seconds after now, not after
+        // the last frame (minutes ago on a resting island).
+        self.st.now = clock::mono();
         if msg == self.taskbar_created_msg && msg != 0 {
             if let Some(t) = self.tray.take() {
                 t.remove();
@@ -1670,7 +1726,10 @@ impl App {
                 if let Some(pct) = services::power::brightness_change(wp, lp) {
                     self.hide_windows_osd();
                     let was = self.brightness.replace(pct);
-                    if was.is_some_and(|w| w != pct) && self.st.settings.hud_brightness {
+                    // Plugging in or out changes the brightness too: the
+                    // charger's pop-up stays.
+                    let charging = self.st.hud.as_ref().is_some_and(|h| matches!(h.kind, HudKind::Charging { .. }) && h.until > self.st.now);
+                    if was.is_some_and(|w| w != pct) && self.st.settings.hud_brightness && !charging {
                         self.st.show_hud(HudKind::Brightness { percent: pct }, 1.6);
                         self.sync_fullscreen_hud();
                         self.request_frame();
@@ -1684,6 +1743,7 @@ impl App {
                     }
                     self.screen_presence();
                     self.lyrics_catch_up();
+                    self.catch_up();
                 }
                 let p = services::power::query();
                 self.on_event(AppEvent::Power(p));
@@ -1701,6 +1761,7 @@ impl App {
                 }
                 self.screen_presence();
                 self.lyrics_catch_up();
+                self.catch_up();
                 self.request_frame();
                 Some(LRESULT(0))
             }
@@ -1727,6 +1788,10 @@ impl App {
                     }
                 }
                 Some(LRESULT(0))
+            }
+            WM_TIMECHANGE => {
+                self.catch_up();
+                None
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 self.refresh_monitor();
@@ -1784,6 +1849,8 @@ impl App {
     /// Close it: the window, its renderer and its pixels go.
     fn close_settings_window(&mut self) {
         if self.settings_win.take().is_some() {
+            self.st.ui.settings_search.clear();
+            self.st.ui.import_armed_until = 0.0;
             pinfo!("settings window: closed");
         }
     }
@@ -1812,8 +1879,9 @@ impl App {
                 break;
             }
         }
-        // A switch sliding, a highlight gliding: the next frames come from the clock.
-        if self.settings_moving() {
+        // A switch sliding, a highlight gliding: the next frames come from the
+        // clock. And one sets the wake that takes Import's question back.
+        if self.settings_moving() || self.st.ui.import_armed_until > 0.0 {
             self.request_frame();
         }
     }
@@ -1907,6 +1975,17 @@ impl App {
                 self.paint_settings(deferred);
                 Some(LRESULT(0))
             }
+            // Another window took the mouse mid-press (Alt+Tab while a tab is
+            // dragged): the button's release won't come here.
+            WM_CAPTURECHANGED => {
+                if w.view.input.down {
+                    w.view.input.down = false;
+                    w.view.input.pressed_id = None;
+                    w.view.dirty = true;
+                    self.paint_settings(deferred);
+                }
+                None
+            }
             WM_MOUSEWHEEL => {
                 let raw = ((wp.0 >> 16) & 0xffff) as u16 as i16 as i32;
                 let delta = raw as f32 / WHEEL_DELTA as f32;
@@ -1990,6 +2069,7 @@ impl App {
     }
 
     fn on_timer(&mut self, id: usize) {
+        self.st.now = clock::mono();
         match id {
             TIMER_HOVER => {
                 unsafe {
@@ -2341,6 +2421,11 @@ impl App {
         if before.addon_on(focus_id) && !self.st.settings.addon_on(focus_id) {
             self.st.pomodoro.reset_all();
         }
+        // Script reader switched off: a reading under way ends.
+        let script_id = poni_core::addons::SCRIPT_READER.id;
+        if before.addon_on(script_id) && !self.st.settings.addon_on(script_id) {
+            self.st.script = Default::default();
+        }
         // Notifications switched on on the Add-ons page: listen, Windows'
         // question first; off: stop.
         let notify_was = before.addon_on(poni_core::addons::NOTIFICATIONS.id);
@@ -2358,7 +2443,7 @@ impl App {
         }
         // The keys the pop-ups answer.
         let s = &self.st.settings;
-        if (before.hud_volume_keys, before.hud_locks, before.hud_language, before.hud_camera, before.privacy_dot) != (s.hud_volume_keys, s.hud_locks, s.hud_language, s.hud_camera, s.privacy_dot) && self.selftest.is_none() {
+        if (before.hud_volume, before.hud_volume_keys, before.hud_locks, before.hud_language, before.hud_camera, before.privacy_dot) != (s.hud_volume, s.hud_volume_keys, s.hud_locks, s.hud_language, s.hud_camera, s.privacy_dot) && self.selftest.is_none() {
             self.sync_keys();
         }
         if (before.lock_shortcut, before.lock_key) != (self.st.settings.lock_shortcut, self.st.settings.lock_key) && self.selftest.is_none() {
@@ -2485,8 +2570,8 @@ impl App {
                     }
                 }
             }
-            AppEvent::MicMute(muted) => {
-                if self.mic_muted.replace(muted).is_some_and(|was| was != muted) && self.st.settings.hud_mic {
+            AppEvent::MicMute { muted, start } => {
+                if self.mic_muted.replace(muted).is_some_and(|was| was != muted) && !start && self.st.settings.hud_mic {
                     self.st.show_hud(HudKind::Mic { muted }, 1.6);
                     self.sync_fullscreen_hud();
                     self.request_frame();
@@ -2497,9 +2582,12 @@ impl App {
                 self.request_frame();
             }
             AppEvent::ClipboardText(t) => {
-                if self.own_clip.as_deref() == Some(t.as_str()) {
-                    self.own_clip = None;
+                // One copy answers for ours: a later one of the same words is
+                // the person's own.
+                if self.own_clip.take().as_deref() == Some(t.as_str()) {
+                    // Written by Hihu.
                 } else if self.st.clipboard_on() {
+                    self.st.unix = clock::unix_now();
                     self.st.clip.prune(self.st.unix, self.st.settings.clipboard_keep_s);
                     self.st.clip.push(&t, self.st.unix);
                     self.st.ui.clip_flash = None;
@@ -2661,6 +2749,7 @@ impl App {
                             self.st.lyrics.lyrics = Some(lyrics);
                             self.st.lyrics.source = source;
                             self.st.lyrics.ruby = ruby;
+                            self.st.lyrics.note_content();
                             self.st.lyrics.wants_ja_readings = wants_ja_readings;
                             // The first Japanese song whose kanji went unread
                             // switches Japanese readings on, as its switch in
@@ -3279,42 +3368,76 @@ impl App {
         services::fullscreen::report_foreground(self.screen.is_some() || !self.st.settings.auto_lock_apps.is_empty());
     }
 
-    /// Settings > Island > Lock in these apps: the apps with a window open
-    /// now and the ones picked before (checked); choosing one adds it or
-    /// takes it off.
-    fn pick_lock_apps(&mut self) {
-        let Some(owner) = self.settings_win.as_ref().map(|w| w.hwnd) else { return };
-        let own = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
-        let mut choices: Vec<poni_core::settings::LockApp> = self.st.settings.auto_lock_apps.clone();
-        for f in crate::screentime::running_apps(own) {
-            if !choices.iter().any(|c| c.key == f.key) {
-                choices.push(poni_core::settings::LockApp { key: f.key, name: f.name });
-            }
-        }
-        let mut labels: Vec<(String, bool)> = choices.iter().map(|c| (c.name.clone(), self.st.settings.auto_lock_apps.iter().any(|a| a.key == c.key))).collect();
-        if labels.is_empty() {
-            labels.push(("No apps open: open the game first".into(), false));
-        }
-        let mut pt = POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut pt);
-        }
-        if let Some(c) = tray::pick(owner, pt, &labels).and_then(|i| choices.get(i)).cloned() {
-            let before = self.st.settings.clone();
-            let list = &mut self.st.settings.auto_lock_apps;
-            match list.iter().position(|a| a.key == c.key) {
-                Some(i) => {
-                    list.remove(i);
+    /// One of the Settings window's menus: its window, what each row sets,
+    /// and the rows (their words, ticked or not).
+    #[allow(clippy::type_complexity)]
+    fn pick_choices(&self, what: Pick) -> Option<(HWND, Vec<Picked>, Vec<(String, bool)>)> {
+        let owner = self.settings_win.as_ref().map(|w| w.hwnd)?;
+        let s = &self.st.settings;
+        let (choices, labels) = match what {
+            // The apps with a window open now, and those picked already.
+            Pick::LockApps => {
+                let own = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
+                let mut apps: Vec<poni_core::settings::LockApp> = s.auto_lock_apps.clone();
+                for f in crate::screentime::running_apps(own) {
+                    if !apps.iter().any(|c| c.key == f.key) {
+                        apps.push(poni_core::settings::LockApp { key: f.key, name: f.name });
+                    }
                 }
-                None => list.push(c),
+                let mut labels: Vec<(String, bool)> = apps.iter().map(|c| (c.name.clone(), s.auto_lock_apps.iter().any(|a| a.key == c.key))).collect();
+                if labels.is_empty() {
+                    labels.push(("No apps open: open the game first".into(), false));
+                }
+                (apps.into_iter().map(Picked::LockApp).collect(), labels)
             }
-            pinfo!("lock: {} app(s) lock the island", list.len());
+            // Settings > Island > Lock shortcut: the combinations to choose from.
+            Pick::LockKey => (
+                LockKey::ALL.iter().map(|k| Picked::LockKey(*k)).collect(),
+                LockKey::ALL.iter().map(|k| (k.label().to_string(), *k == s.lock_key)).collect(),
+            ),
+            // Settings > Tabs > Opens on: the last open tab, or one of the tabs.
+            Pick::StartPage => {
+                let pages = crate::settings_window::start_pages(&self.st);
+                let mut choices = vec![Picked::StartPage(None)];
+                let mut labels = vec![("Last open tab".to_string(), s.remember_page)];
+                choices.extend(pages.iter().map(|p| Picked::StartPage(Some(*p))));
+                labels.extend(pages.iter().map(|p| (p.title().to_string(), !s.remember_page && p.key() == s.start_page)));
+                (choices, labels)
+            }
+        };
+        Some((owner, choices, labels))
+    }
+
+    /// A row of one of those menus was picked (None: the menu just closed).
+    fn picked(&mut self, choice: Option<Picked>) {
+        if let Some(c) = choice {
+            let before = self.st.settings.clone();
+            let s = &mut self.st.settings;
+            match c {
+                Picked::LockApp(c) => {
+                    let list = &mut s.auto_lock_apps;
+                    match list.iter().position(|a| a.key == c.key) {
+                        Some(i) => {
+                            list.remove(i);
+                        }
+                        None => list.push(c),
+                    }
+                    pinfo!("lock: {} app(s) lock the island", list.len());
+                }
+                Picked::LockKey(k) => s.lock_key = k,
+                Picked::StartPage(Some(p)) => {
+                    s.remember_page = false;
+                    s.start_page = p.key().to_string();
+                }
+                Picked::StartPage(None) => s.remember_page = true,
+            }
             self.settings_changed(&before);
             self.save_settings();
         }
         if let Some(w) = self.settings_win.as_mut() {
             w.view.dirty = true;
         }
+        self.request_frame();
     }
 
     /// Alt+Shift+S belongs to Poni only while the Script page can read.
@@ -3353,52 +3476,6 @@ impl App {
         self.set_script_hotkey(can_read && self.selftest.is_none());
     }
 
-    /// Settings > Island > Lock shortcut: the combinations to choose from.
-    fn pick_lock_key(&mut self) {
-        let Some(owner) = self.settings_win.as_ref().map(|w| w.hwnd) else { return };
-        let labels: Vec<(String, bool)> = LockKey::ALL.iter().map(|k| (k.label().to_string(), *k == self.st.settings.lock_key)).collect();
-        let mut pt = POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut pt);
-        }
-        if let Some(i) = tray::pick(owner, pt, &labels) {
-            let before = self.st.settings.clone();
-            self.st.settings.lock_key = LockKey::ALL[i];
-            self.settings_changed(&before);
-            self.save_settings();
-        }
-        if let Some(w) = self.settings_win.as_mut() {
-            w.view.dirty = true;
-        }
-    }
-
-    /// Settings > Tabs > Opens on: the last open tab, or one of the tabs.
-    fn pick_start_page(&mut self) {
-        let Some(owner) = self.settings_win.as_ref().map(|w| w.hwnd) else { return };
-        let pages = crate::settings_window::start_pages(&self.st);
-        let s = &self.st.settings;
-        let mut labels = vec![("Last open tab".to_string(), s.remember_page)];
-        labels.extend(pages.iter().map(|p| (p.title().to_string(), !s.remember_page && p.key() == s.start_page)));
-        let mut pt = POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut pt);
-        }
-        if let Some(i) = tray::pick(owner, pt, &labels) {
-            let before = self.st.settings.clone();
-            match i.checked_sub(1).and_then(|i| pages.get(i)) {
-                Some(p) => {
-                    self.st.settings.remember_page = false;
-                    self.st.settings.start_page = p.key().to_string();
-                }
-                None => self.st.settings.remember_page = true,
-            }
-            self.settings_changed(&before);
-            self.save_settings();
-        }
-        if let Some(w) = self.settings_win.as_mut() {
-            w.view.dirty = true;
-        }
-    }
 
     /// Settings > About > Export: everything (but this PC's keys) in one file.
     fn backup_export(&mut self) {
@@ -3558,6 +3635,7 @@ impl App {
         self.st.screen = poni_core::screentime::Usage::default();
         self.st.screen_live = None;
         self.st.screen_icons.clear();
+        self.icons_asked.clear();
         self.screen_dirty = false;
         // A save still in flight must not bring the file back: it stands down
         // (the ticket moved on) and the delete waits for one that's writing.
@@ -3663,9 +3741,11 @@ impl App {
 
     /// Start a stretch for what's in front now.
     fn screen_open_front(&mut self) {
+        self.refresh_time();
         let pid = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
         let (now, day) = (self.st.unix, self.st.local.day_key());
         let Some(t) = self.screen.as_mut() else { return };
+        t.clock(now);
         let front = t.foreground(pid);
         t.close(&mut self.st.screen, now).then(|| self.screen_dirty = true);
         t.open(front, now, &day);
@@ -3700,6 +3780,7 @@ impl App {
         let pid = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
         let (now, day) = (self.st.unix, self.st.local.day_key());
         let Some(t) = self.screen.as_mut() else { return };
+        t.clock(now);
         t.idle = false;
         if t.switch(&mut self.st.screen, hwnd, pid, now, &day) {
             self.screen_dirty = true;
@@ -3719,6 +3800,9 @@ impl App {
             return;
         }
         self.refresh_time();
+        if let Some(t) = self.screen.as_mut() {
+            t.clock(self.st.unix);
+        }
         let idle = crate::screentime::idle_secs();
         let was_idle = self.screen.as_ref().is_some_and(|t| t.idle);
         if idle >= crate::screentime::IDLE_S {
@@ -3773,10 +3857,7 @@ impl App {
     /// The Screen time page's apps without an icon yet: each program's,
     /// once, on a thread of its own.
     fn screen_icons(&mut self, list: Vec<(String, String)>) {
-        thread_local! {
-            static ASKED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
-        }
-        let list: Vec<(String, String)> = list.into_iter().filter(|(k, _)| ASKED.with(|a| a.borrow_mut().insert(k.clone()))).collect();
+        let list: Vec<(String, String)> = list.into_iter().filter(|(k, _)| self.icons_asked.insert(k.clone())).collect();
         if list.is_empty() {
             return;
         }
@@ -3796,8 +3877,9 @@ impl App {
         let s = &self.st.settings;
         let items: Vec<poni_core::cliphist::ClipItem> = services::secret::load(&paths::clipboard_path()).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         self.st.clip = poni_core::cliphist::ClipHistory::from_items(items, s.clipboard_max as usize);
-        self.st.clip.prune(self.st.unix, s.clipboard_keep_s);
         self.clip_saved = self.st.clip.rev();
+        // After noting what's saved: copies that expired since leave the file too.
+        self.st.clip.prune(self.st.unix, s.clipboard_keep_s);
         self.clip_schedule();
         if self.clip_listener.is_none() {
             self.clip_listener = match services::clipboard::ClipboardHistory::start(self.sink.clone(), true) {
@@ -3822,6 +3904,7 @@ impl App {
         }
         self.st.clip = poni_core::cliphist::ClipHistory::new(self.st.settings.clipboard_max as usize);
         self.clip_saved = self.st.clip.rev();
+        pages::clipboard::forget_undo();
         self.st.ui.clip_flash = None;
         self.st.ui.clip_scroll = 0.0;
         unsafe {
@@ -4174,16 +4257,28 @@ impl App {
                 self.st.notice = None;
             }
         }
+        // Settings > Import asks once more for a few seconds only.
+        if self.st.ui.import_armed_until > 0.0 && now >= self.st.ui.import_armed_until {
+            self.st.ui.import_armed_until = 0.0;
+            if let Some(w) = self.settings_win.as_mut() {
+                w.view.dirty = true;
+            }
+        }
         if let Some(ended) = self.st.pomodoro.tick(now) {
             pages::focus::on_phase_ended(&mut self.st, ended);
         }
         self.prayer_tick();
         self.script_tick();
         self.sync_fullscreen_hud();
-        // Prayer times or Notifications switched off: its tab is gone.
+        // The open page's add-on was switched off: its tab is gone.
         let gone = match self.st.page {
             PageKind::Prayer => !self.st.prayer_on(),
             PageKind::Notifications => !self.st.notifications_on(),
+            PageKind::Script => !self.st.script_on(),
+            PageKind::Focus => !self.st.focus_on(),
+            PageKind::Tasks => !self.st.tasks_on(),
+            PageKind::Clipboard => !self.st.clipboard_on(),
+            PageKind::Screentime => !self.st.screentime_on(),
             _ => false,
         };
         if gone {
@@ -4202,6 +4297,7 @@ impl App {
             self.refresh_time();
             self.tick();
             self.run_commands(deferred);
+            self.save_clipboard_if_changed();
             self.paint_settings_if_dirty(deferred);
             self.clock.set_active(self.settings_moving());
             self.motion = None;
@@ -4382,7 +4478,7 @@ impl App {
             self.gfx.prepare_glass(&p, canvas_px);
             Some(p)
         } else {
-            self.gfx.set_look(pill::look(&self.st, false));
+            self.gfx.set_look(pill::look(&self.st));
             None
         };
         let (repaint, anim, focus, ui_live) = match self.gfx.begin(dirty) {
@@ -4700,6 +4796,7 @@ impl App {
         if let Some(n) = &self.st.notice {
             consider(n.until);
         }
+        consider(self.st.ui.import_armed_until);
         // While hidden for a full-screen app only the phase end matters.
         let visible = !self.fullscreen_hidden;
         if let Some(b) = self.st.pomodoro.next_second_boundary(now).filter(|_| visible) {
@@ -4791,15 +4888,21 @@ impl App {
         match a {
             InlineAction::StartFocus => st.pomodoro.start(st.now),
             InlineAction::TaskDone(id) => {
-                st.store.tasks.toggle(id, st.unix);
-                st.save();
+                // Checked on the Tasks page meanwhile, it isn't due any more:
+                // checking it again would open it, or skip its next day.
+                let t = st.local;
+                let now = poni_core::datetime::days_from_civil(t.year, t.month, t.day) * 1440 + i64::from(t.hour) * 60 + i64::from(t.minute);
+                if st.store.tasks.tasks.iter().any(|t| t.id == id && t.reminded_by(now)) {
+                    st.store.tasks.toggle(id, st.unix);
+                    st.save();
+                }
             }
             InlineAction::Snooze => {
                 if let Some(n) = st.notice.as_ref() {
                     let t = st.local;
                     let now = poni_core::datetime::days_from_civil(t.year, t.month, t.day) * 1440 + i64::from(t.hour) * 60 + i64::from(t.minute);
                     let task = n.inline.and_then(|i| if let InlineAction::TaskDone(id) = i { Some(id) } else { None });
-                    self.snoozed.push((now + SNOOZE_MIN, n.title.clone(), n.subtitle.clone(), task));
+                    self.snoozed.push((now + SNOOZE_MIN, n.title.clone(), n.subtitle.clone(), task, self.reminded));
                 }
             }
             InlineAction::ShowAmount | InlineAction::StopAdzan | InlineAction::Hide | InlineAction::Open => {}
@@ -4903,7 +5006,7 @@ impl App {
         if !self.st.prayer_on() {
             return;
         }
-        if self.st.settings.prayer.follow_location && self.st.prayer.located_at.is_none_or(|t| self.st.unix - t >= 3 * 3600) {
+        if self.st.settings.prayer.follow_location && self.st.prayer.located_at.is_none_or(|t| (self.st.unix - t).abs() >= 3 * 3600) {
             self.locate();
         }
         let Some(site) = self.st.prayer_site() else { return };
@@ -4912,6 +5015,12 @@ impl App {
             self.st.prayer.handled_until = Some(now);
             return;
         };
+        // The PC's clock was ahead and is right again: what's looked at goes on
+        // from now, not once the clock reaches the old time.
+        if now < from - 600 {
+            self.st.prayer.handled_until = Some(now);
+            return;
+        }
         // Prayer times fall on whole minutes, so nothing can come between two
         // moments in the same minute: the schedule is looked at once a
         // minute, not every second the frame clock runs (audit I1).
@@ -5035,7 +5144,8 @@ impl App {
     /// An edit started with Today's pencil ends unsaved: otherwise the next
     /// title typed there would overwrite that event or task (audit F1).
     fn leave_today_edit(&mut self) {
-        if self.st.ui.cal_editing.take().is_some() {
+        if self.st.ui.cal_editing.is_some() {
+            self.st.ui.end_cal_edit();
             self.st.ui.cal_input.clear();
         }
     }
@@ -5069,8 +5179,7 @@ impl App {
             match c {
                 Command::ScreenIcons(list) => self.screen_icons(list),
                 Command::CopyText(t) => {
-                    self.own_clip = Some(t.clone());
-                    services::clipboard::set_text(self.helper, &t);
+                    self.own_clip = services::clipboard::set_text(self.helper, &t).then_some(t);
                 }
                 Command::Media(m) => {
                     if let Some(s) = self.services.as_ref() {
@@ -5110,7 +5219,7 @@ impl App {
                     }
                 }
                 Command::SaveSettings => {
-                    let before = self.saved_settings.clone();
+                    let before = self.applied_settings.clone();
                     self.settings_changed(&before);
                     self.save_settings();
                 }
@@ -5152,9 +5261,9 @@ impl App {
                     }
                 }
                 Command::Notify(c) => self.notify_cmd(c),
-                Command::PickLockApps => self.pick_lock_apps(),
-                Command::PickLockKey => self.pick_lock_key(),
-                Command::PickStartPage => self.pick_start_page(),
+                Command::PickLockApps => deferred.push(Deferred::Pick(Pick::LockApps)),
+                Command::PickLockKey => deferred.push(Deferred::Pick(Pick::LockKey)),
+                Command::PickStartPage => deferred.push(Deferred::Pick(Pick::StartPage)),
                 Command::BackupExport => self.backup_export(),
                 Command::BackupImport => self.backup_import(),
                 Command::OpenApp(app, id) => {
@@ -5191,6 +5300,20 @@ impl App {
         poni_core::datetime::days_from_civil(t.year, t.month, t.day) * 1440 + i64::from(t.hour) * 60 + i64::from(t.minute)
     }
 
+    /// Someone is back at the PC, or its clock was set. Windows' timers
+    /// don't count the time asleep and know nothing of a new clock, so what
+    /// hangs on the wall clock is looked at now: reminders due meanwhile,
+    /// copies past their time.
+    fn catch_up(&mut self) {
+        if self.session_locked || self.display_off || self.selftest.is_some() {
+            return;
+        }
+        self.st.unix = clock::unix_now();
+        self.st.clip.prune(self.st.unix, self.st.settings.clipboard_keep_s);
+        self.clip_schedule();
+        self.agenda_remind();
+    }
+
     /// Set the one-shot timer for the next event reminder, if there is one.
     fn agenda_schedule(&mut self) {
         unsafe {
@@ -5216,7 +5339,7 @@ impl App {
     fn agenda_remind(&mut self) {
         self.st.local = clock::local_shown();
         let now = self.local_minute();
-        let due: Vec<(String, String, Option<u64>)> = poni_core::agenda::reminders(&self.st.store.agenda, &self.st.store.tasks, self.agenda_done, now)
+        let due: Vec<(String, String, Option<u64>, u64)> = poni_core::agenda::reminders(&self.st.store.agenda, &self.st.store.tasks, self.agenda_done, now)
             .into_iter()
             .map(|e| {
                 let line = match (e.time, e.remind) {
@@ -5226,17 +5349,20 @@ impl App {
                     (Some(t), Some(m)) => format!("In {m} min \u{b7} {}", poni_core::agenda::fmt_time(t)),
                 };
                 let line = if e.task { format!("Task \u{b7} {line}") } else { line };
-                (e.title, line, e.task.then_some(e.id))
+                (e.title, line, e.task.then_some(e.id), e.id)
             })
             .collect();
         self.agenda_done = now;
-        // Snoozed ones whose 10 minutes are up, after these (a task checked
-        // meanwhile doesn't come back).
+        // Snoozed ones whose 10 minutes are up, after these (a task checked or
+        // an event deleted meanwhile doesn't come back).
         let (back, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.snoozed).into_iter().partition(|s| s.0 <= now);
         self.snoozed = wait;
-        let tasks = &self.st.store.tasks;
+        let (tasks, events) = (&self.st.store.tasks.tasks, &self.st.store.agenda.events);
         let mut due = due;
-        due.extend(back.into_iter().filter(|s| s.3.is_none_or(|id| tasks.tasks.iter().any(|t| t.id == id && !t.done))).map(|s| (s.1, s.2, s.3)));
+        due.extend(back.into_iter().filter(|s| match s.3 {
+            Some(id) => tasks.iter().any(|t| t.id == id && t.reminded_by(now)),
+            None => events.iter().any(|e| e.id == s.4),
+        }).map(|s| (s.1, s.2, s.3, s.4)));
         if due.len() > 1 {
             // Each notice would replace the one before: only the last would
             // show, with a chime apiece. One notice instead, with no inline
@@ -5244,7 +5370,7 @@ impl App {
             // Today, where each one is.
             pinfo!("agenda: {} reminders", due.len());
             let mut titles = String::new();
-            for (i, (title, _, _)) in due.iter().enumerate() {
+            for (i, (title, ..)) in due.iter().enumerate() {
                 let next = if i == 0 { title.clone() } else { format!("{titles}, {title}") };
                 if i > 0 && next.chars().count() > 36 {
                     titles.push_str(&format!(" +{} more", due.len() - i));
@@ -5255,7 +5381,8 @@ impl App {
             let line = format!("{} reminders", due.len());
             self.st.notify(Icon::Calendar, self.st.accent, titles, line, 12.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Today)));
             self.st.chime();
-        } else if let Some((title, line, task)) = due.into_iter().next() {
+        } else if let Some((title, line, task, id)) = due.into_iter().next() {
+            self.reminded = id;
             pinfo!("agenda: a reminder");
             self.st.notify(Icon::Calendar, self.st.accent, title, line, 12.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Today)));
             // Done checks the task; 10 min brings it back then.
@@ -5298,7 +5425,9 @@ impl App {
             self.st.mic_in_use = false;
         }
         let s = &self.st.settings;
-        services::keys::set(self.helper, s.hud_volume_keys, s.hud_locks, s.hud_language);
+        // Without its own volume pop-up the island leaves the keys, and the
+        // pop-up, to Windows.
+        services::keys::set(self.helper, s.hud_volume && s.hud_volume_keys, s.hud_locks, s.hud_language);
         if s.hud_language && self.keyboard_layout.is_none() {
             self.keyboard_layout = services::keys::language().map(|l| l.0);
         }
@@ -5422,13 +5551,15 @@ impl App {
                     if !(self.expanded && self.st.page == PageKind::Notifications) {
                         self.st.recent_unseen = self.st.recent_unseen.saturating_add(1);
                     }
-                    // Its sender's picture comes a moment later, if it has one.
-                    self.st.notice_card_id = seen.id;
-                    self.st.notice_photo = None;
-                    if let Some(l) = self.notify.as_ref() {
-                        l.pictures(&seen.app_id, seen.id);
+                    // Its sender's picture comes a moment later, if it has one
+                    // (one kept behind an earlier held notice asks for none).
+                    if self.st.show_or_hold(n, self.fullscreen_hidden) {
+                        self.st.notice_card_id = seen.id;
+                        self.st.notice_photo = None;
+                        if let Some(l) = self.notify.as_ref() {
+                            l.pictures(&seen.app_id, seen.id);
+                        }
                     }
-                    self.st.show_or_hold(n, self.fullscreen_hidden);
                 }
             }
         }

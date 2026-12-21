@@ -52,12 +52,11 @@ pub fn on(theme: Theme) -> bool {
 }
 
 /// The look the island paints in this frame: the theme's
-/// (`poni_core::look::of`, or `around_notch` where it wraps a camera notch),
+/// (`poni_core::look::of`),
 /// except that Diorama's takes its night when the picture does
 /// ([`diorama::night`]), the whole island with it. Glass picks its own.
-pub fn look(st: &AppState, around_notch: bool) -> &'static poni_core::look::Look {
+pub fn look(st: &AppState) -> &'static poni_core::look::Look {
     match st.settings.theme {
-        // It floats below a notch too, so it keeps its look there.
         Theme::Diorama => {
             let night = match HELD_NIGHT.load(Ordering::Relaxed) {
                 0 => false,
@@ -66,7 +65,6 @@ pub fn look(st: &AppState, around_notch: bool) -> &'static poni_core::look::Look
             };
             poni_core::look::diorama(night)
         }
-        theme if around_notch => poni_core::look::around_notch(theme),
         theme => poni_core::look::of(theme),
     }
 }

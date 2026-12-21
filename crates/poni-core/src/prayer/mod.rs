@@ -540,7 +540,39 @@ fn nearest_minute(ms: i64) -> i64 {
 /// only where a time can't be found at all: the world list's polar cities
 /// take the nearest latitude's sun on days without a sunrise or sunset.
 pub fn day_times(site: &Site, day: i64) -> Option<DayTimes> {
-    let (y, m, d) = civil_from_days(day);
+    thread_local! {
+        /// The last few schedules: several rows of the island ask for the
+        /// same days on every frame while music plays.
+        static LAST: std::cell::RefCell<Vec<(Site, i64, Option<DayTimes>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    LAST.with(|l| {
+        let mut l = l.borrow_mut();
+        if let Some((_, _, t)) = l.iter().find(|(s, d, _)| *d == day && s == site) {
+            return *t;
+        }
+        let t = day_times_worked_out(site, day);
+        if l.len() >= 8 {
+            l.remove(0);
+        }
+        l.push((site.clone(), day, t));
+        t
+    })
+}
+
+fn day_times_worked_out(site: &Site, day: i64) -> Option<DayTimes> {
+    let t = sun_times(site, day, day)?;
+    // The sun's day follows the longitude. Where the clock is over half a
+    // day ahead of it (Samoa, Tonga, Kiritimati), noon falls on the date
+    // after: that place's `day` is the sun's day before.
+    match site.local_day(t.dzuhur) - day {
+        0 => Some(t),
+        off => sun_times(site, day - off, day),
+    }
+}
+
+/// The times of the sun's day `sun`, for the place's date `day`.
+fn sun_times(site: &Site, sun: i64, day: i64) -> Option<DayTimes> {
+    let (y, m, d) = civil_from_days(sun);
     let ms = match site.method {
         Method::Kemenag => kemenag(site, y, m, d)?,
         Method::Muhammadiyah => muhammadiyah(site, y, m, d, &MUHAMMADIYAH)?,

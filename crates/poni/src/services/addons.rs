@@ -25,7 +25,7 @@
 use crate::events::{AppEvent, EventSink};
 use crate::services::http::{Client, FetchError, MtaGuard};
 use poni_core::addons::{self, Addon, AddonFile, Status};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -55,7 +55,7 @@ impl AddonService {
     /// `on`: the add-ons switched on in settings.
     pub fn start(sink: EventSink, on: Vec<&'static str>) -> io::Result<Self> {
         let want = addons::ALL.iter().map(|a| (a.id, on.contains(&a.id))).collect();
-        let shared = Arc::new(Shared { q: Mutex::new(Queue { want, shutdown: false }), cv: Condvar::new() });
+        let shared = Arc::new(Shared { q: Mutex::new(Queue { want, touched: BTreeSet::new(), shutdown: false }), cv: Condvar::new() });
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("poni-addons".into())
@@ -66,7 +66,10 @@ impl AddonService {
 
     /// Switch an add-on on or off; returns at once (UI thread safe).
     pub fn set(&self, id: &'static str, on: bool) {
-        self.shared.lock().want.insert(id, on);
+        let mut q = self.shared.lock();
+        q.want.insert(id, on);
+        q.touched.insert(id);
+        drop(q);
         self.shared.cv.notify_all();
     }
 
@@ -83,6 +86,10 @@ impl Drop for AddonService {
 
 struct Queue {
     want: BTreeMap<&'static str, bool>,
+    /// Switched since the worker last looked: off and on again while it was
+    /// busy with another download leaves `want` as it was, but the app
+    /// waits for an answer.
+    touched: BTreeSet<&'static str>,
     shutdown: bool,
 }
 
@@ -118,7 +125,12 @@ fn worker_main(shared: Arc<Shared>, sink: EventSink, dir: PathBuf) {
     let mut was_on: BTreeMap<&'static str, bool> = BTreeMap::new();
     loop {
         let (want, shutdown) = {
-            let q = shared.lock();
+            let mut q = shared.lock();
+            for id in std::mem::take(&mut q.touched) {
+                if q.want.get(id) == Some(&true) {
+                    have.insert(id, Have::Unknown);
+                }
+            }
             (q.want.clone(), q.shutdown)
         };
         if shutdown {
@@ -167,7 +179,7 @@ fn worker_main(shared: Arc<Shared>, sink: EventSink, dir: PathBuf) {
         }
         // Sleep until something changes or a retry is due.
         let q = shared.lock();
-        if q.want == want && !q.shutdown {
+        if q.want == want && q.touched.is_empty() && !q.shutdown {
             let _q = match next_wake {
                 Some(at) => shared.cv.wait_timeout(q, at.saturating_duration_since(Instant::now())).map(|r| r.0).unwrap_or_else(|p| p.into_inner().0),
                 None => shared.cv.wait(q).unwrap_or_else(|p| p.into_inner()),

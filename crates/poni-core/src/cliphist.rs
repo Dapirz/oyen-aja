@@ -60,9 +60,11 @@ impl ClipHistory {
     }
 
     /// Drop the oldest unpinned entries beyond the cap; true when any went.
+    /// Pinned ones don't take a place: with as many pins as the cap, a new
+    /// copy would go the moment it came.
     fn evict(&mut self) -> bool {
         let mut gone = false;
-        while self.items.len() > self.cap {
+        while self.items.iter().filter(|it| !it.pinned).count() > self.cap {
             match self.items.iter().rposition(|it| !it.pinned) {
                 Some(i) => {
                     self.items.remove(i);
@@ -143,6 +145,13 @@ impl ClipHistory {
     pub fn insert(&mut self, i: usize, item: ClipItem) {
         let i = i.min(self.items.len());
         self.items.insert(i, item);
+        self.rev += 1;
+    }
+
+    /// Put a whole list in place (Undo), newest first, kept to the cap.
+    pub fn replace(&mut self, items: Vec<ClipItem>) {
+        self.items = items.into();
+        self.evict();
         self.rev += 1;
     }
 
@@ -235,6 +244,19 @@ mod tests {
         assert!(h.iter().any(|i| i.text == "keep"));
         h.clear();
         assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn pins_take_no_place_from_new_copies() {
+        let mut h = ClipHistory::new(2);
+        for (i, t) in ["a", "b"].iter().enumerate() {
+            h.push(t, i as i64);
+            h.toggle_pin(0);
+        }
+        for (i, t) in ["x", "y", "z"].iter().enumerate() {
+            h.push(t, 10 + i as i64);
+        }
+        assert_eq!(h.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), vec!["z", "y", "b", "a"]);
     }
 
     #[test]

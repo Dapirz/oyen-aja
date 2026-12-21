@@ -204,7 +204,7 @@ impl IAudioEndpointVolumeCallback_Impl for MicCallback_Impl {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
             if *last != Some(muted) {
                 *last = Some(muted);
-                self.sink.send(AppEvent::MicMute(muted));
+                self.sink.send(AppEvent::MicMute { muted, start: false });
             }
         }
         Ok(())
@@ -452,7 +452,7 @@ fn bind_mic(enumerator: &IMMDeviceEnumerator, sink: &EventSink, last: &Arc<Mutex
         unsafe { volume.RegisterControlChangeNotify(&callback)? };
         if let Ok(m) = unsafe { volume.GetMute() } {
             *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.as_bool());
-            sink.send(AppEvent::MicMute(m.as_bool()));
+            sink.send(AppEvent::MicMute { muted: m.as_bool(), start: true });
         }
         Ok(Binding { id, volume, callback })
     })();

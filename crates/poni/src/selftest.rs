@@ -1439,7 +1439,7 @@ impl SelfTest {
             let ok = if matches!(analyzer.as_str(), "required" | "off") { lines_read == needing } else { lines_read > 0 };
             self.checks.push(check("lyrics-pronunciation", ok, format!("{lines_read} of {needing} {lang} lines read in Latin letters")));
         }
-        self.lyrics = LyricsState { track_key: self.track_key.clone(), status: LyricsStatus::Found, lyrics: Some(parsed), source: "Sample".into(), ruby, wants_ja_readings, other_note: String::new(), dur_rechecked: false };
+        self.lyrics = LyricsState { track_key: self.track_key.clone(), status: LyricsStatus::Found, lyrics: Some(parsed), source: "Sample".into(), ruby, wants_ja_readings, other_note: String::new(), dur_rechecked: false, content: 1 };
 
         seed_tasks(st);
         let today = st.day_key();
@@ -2102,7 +2102,7 @@ impl SelfTest {
         let (ly, lm) = (st.local.year, st.local.month);
         let picking = scene == Scene::TaskDuePicker;
         st.ui.task_pick_month = picking.then_some((ly, lm));
-        st.ui.task_due = picking.then_some(3);
+        st.ui.task_due = picking.then(|| poni_core::datetime::days_from_civil(st.local.year, st.local.month, st.local.day) + 3);
         st.ui.task_time = picking.then_some(9 * 60 + 30);
         st.ui.task_remind = picking.then_some(10);
         st.ui.task_every = if picking { Every::Weeks(1) } else { Every::Once };
@@ -2587,7 +2587,7 @@ impl SelfTest {
                 // A picture covers the island's ground: opaque is the rule
                 // here, and `diorama_checks` look at what it shows.
                 checks.push(check("diorama-opaque", a >= 254, format!("pixel ({cx}, {top}) = rgba({r}, {g}, {b}, {a}), 3 DIPs inside the picture")));
-            } else if let Some(f) = crate::pill::look(&app.st, false).frame {
+            } else if let Some(f) = crate::pill::look(&app.st).frame {
                 // Diorama: the body is a frame round a pane. Halfway through
                 // the frame at the top it is the frame's (cream by day,
                 // indigo at night); just past it at the left end, halfway
@@ -2595,11 +2595,11 @@ impl SelfTest {
                 // pane is along its top), the look's ground.
                 let fw = crate::pill::shape::frame_width(body.w, body.h);
                 let rim = frame.at(cx, ((body.y + fw / 2.0) * scale).floor() as i32);
-                let night = !crate::pill::look(&app.st, false).light;
+                let night = !crate::pill::look(&app.st).light;
                 let said = format!("rgb({}, {}, {})", rim[2], rim[1], rim[0]);
                 let ok = if night { indigo_frame(rim) } else { cream_frame(rim) };
                 checks.push(check("diorama-body-frame", ok, format!("{fw:.1} DIP frame, {said} halfway through it at the top; want the frame's {} (face rgb{:?})", if night { "indigo" } else { "cream" }, rgb8(f.face))));
-                let ground = rgb8(crate::pill::look(&app.st, false).ground);
+                let ground = rgb8(crate::pill::look(&app.st).ground);
                 let (px, py) = (((body.x + fw + 1.5) * scale).floor() as i32, ((body.y + body.h / 2.0) * scale).floor() as i32);
                 let [b, g, r, a] = frame.at(px, py);
                 let off = [r, g, b].iter().zip(ground).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
@@ -2621,7 +2621,7 @@ impl SelfTest {
                 let ok = off <= 3 && want.iter().any(|w| a.abs_diff(*w) <= 4);
                 checks.push(check("body-smoke-ground", ok, format!("pixel ({cx}, {top}) = rgba({r}, {g}, {b}, {a}), want rgb{tint:?} at alpha {want:?}")));
             } else {
-                let ground = rgb8(app.selftest_ground(crate::pill::look(&app.st, false).ground));
+                let ground = rgb8(app.selftest_ground(crate::pill::look(&app.st).ground));
                 let off = [r, g, b].iter().zip(ground).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
                 let inside = if pill { ", 3 DIPs inside the floating body" } else { "" };
                 checks.push(check(
@@ -2651,7 +2651,7 @@ impl SelfTest {
                 ));
             }
 
-            let look = if self.glass.is_some() { app.selftest_glass_state().2 } else { crate::pill::look(&app.st, false) };
+            let look = if self.glass.is_some() { app.selftest_glass_state().2 } else { crate::pill::look(&app.st) };
             // Glass: away from the bright rim, which isn't content.
             let area = if self.glass.is_some() { Rect::new(body.x + 10.0, body.y, (body.w - 20.0).max(1.0), (body.h - 10.0).max(1.0)) } else { body };
             let lit = frame.content_pixels(area, scale, rgb8(look.ground));

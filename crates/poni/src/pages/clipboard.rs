@@ -372,13 +372,13 @@ fn restore(clip: &mut ClipHistory, u: &Undo) {
             out.push(b.clone());
         }
     }
-    // Rebuild oldest first (push adds to the front), keeping each item's time and pin.
-    while clip.remove(0).is_some() {}
-    for it in out.iter().rev() {
-        if clip.push(&it.text, it.at_unix) && it.pinned {
-            clip.toggle_pin(0);
-        }
-    }
+    clip.replace(out);
+}
+
+/// The add-on went off: what Undo held goes too, so nothing brings the
+/// history back.
+pub fn forget_undo() {
+    take_undo();
 }
 
 // ------------------------------------------------------------------ helpers
@@ -612,8 +612,8 @@ mod tests {
         c.push("x", 50);
         c.push("y", 51);
         restore(&mut c, &u);
-        // Cap 3: the newer copies and the pinned item stay; the oldest unpinned go.
-        assert_eq!(texts(&c), vec![("y".to_string(), false), ("x".to_string(), false), ("c".to_string(), true)]);
+        // Cap 3, the pin aside: the newer copies stay and one comes back.
+        assert_eq!(texts(&c), vec![("y".to_string(), false), ("x".to_string(), false), ("a".to_string(), false), ("c".to_string(), true)]);
     }
 
     /// The Pill card the pages see at the default width: 620 wide, r 40.

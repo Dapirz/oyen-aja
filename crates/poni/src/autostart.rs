@@ -76,7 +76,18 @@ pub fn is_enabled() -> bool {
     unsafe {
         let _ = RegCloseKey(key);
     }
-    ok && size > 0
+    ok && size > 0 && !switched_off_in_windows()
+}
+
+/// Task Manager's Startup apps (and Windows' Settings) switch an app off
+/// beside its Run value, in a value of the same name whose first byte is odd.
+const APPROVED_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+
+fn switched_off_in_windows() -> bool {
+    let mut buf = [0u8; 64];
+    let mut size = buf.len() as u32;
+    let got = unsafe { RegGetValueW(HKEY_CURRENT_USER, APPROVED_KEY, VALUE, RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)) };
+    got.is_ok() && size > 0 && buf[0] % 2 == 1
 }
 
 /// Start with Windows on, and the exe its Run value names is gone (it was
@@ -125,6 +136,10 @@ pub fn set_enabled(on: bool) -> Result<()> {
         let value = format!("\"{exe}\"");
         let wide: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
         let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
+        // Switched on here after Task Manager switched it off: that goes too.
+        if switched_off_in_windows() {
+            let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED_KEY, VALUE) };
+        }
         unsafe { RegSetValueExW(key, VALUE, 0, REG_SZ, Some(bytes)).ok() }
     } else {
         match unsafe { RegDeleteValueW(key, VALUE) }.ok() {

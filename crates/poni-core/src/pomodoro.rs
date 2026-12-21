@@ -190,7 +190,15 @@ impl Pomodoro {
     pub fn tick(&mut self, now: f64) -> Option<PhaseEnded> {
         if let RunState::Running { ends_at } = self.run {
             if now >= ends_at {
-                return Some(self.advance(ends_at, true));
+                let mut e = self.advance(ends_at, true);
+                // The next phase is over too (the PC slept through it): it
+                // waits for Start, instead of every phase missed ending in
+                // turn, a chime and a focus session nobody did apiece.
+                if matches!(self.run, RunState::Running { ends_at } if ends_at <= now) {
+                    self.run = RunState::Idle;
+                    e.auto_started = false;
+                }
+                return Some(e);
             }
         }
         None
@@ -215,6 +223,17 @@ mod tests {
 
     fn pomo() -> Pomodoro {
         Pomodoro::new(PomodoroConfig { focus_min: 25, short_break_min: 5, long_break_min: 15, long_every: 2, auto_start_breaks: true, auto_start_focus: false })
+    }
+
+    #[test]
+    fn phases_slept_through_dont_run_off() {
+        let mut p = pomo();
+        p.cfg.auto_start_focus = true;
+        p.start(0.0);
+        let e = p.tick(8.0 * 3600.0).unwrap();
+        assert_eq!((e.ended, e.auto_started), (Phase::Focus, false));
+        assert!(!p.is_active());
+        assert!(p.tick(8.0 * 3600.0 + 1.0).is_none());
     }
 
     #[test]

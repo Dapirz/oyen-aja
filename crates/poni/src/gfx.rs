@@ -1569,9 +1569,16 @@ impl Gfx {
             *used = frame;
             return Ok(l.clone());
         }
+        let layout = self.new_layout(s, st, w, h)?;
+        self.layouts.insert(key, (layout.clone(), frame));
+        Ok(layout)
+    }
+
+    /// A text layout that isn't kept.
+    fn new_layout(&mut self, s: &str, st: &TextStyle, w: f32, h: f32) -> Result<IDWriteTextLayout> {
         let fmt = self.format(st.size, st.weight, st.wrap)?;
         let text = wide(s);
-        let layout = unsafe {
+        unsafe {
             let layout = self.dwrite.CreateTextLayout(&text, &fmt, w, h)?;
             layout.SetTextAlignment(match st.align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -1587,10 +1594,8 @@ impl Gfx {
                 typo.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
                 layout.SetTypography(&typo, DWRITE_TEXT_RANGE { startPosition: 0, length: text.len() as u32 })?;
             }
-            layout
-        };
-        self.layouts.insert(key, (layout.clone(), frame));
-        Ok(layout)
+            Ok(layout)
+        }
     }
 
     fn bitmap_for(&mut self, img: &Image) -> Result<ID2D1Bitmap> {
@@ -2052,6 +2057,16 @@ impl<'a> Canvas<'a> {
                 }
             },
             Err(_) => (0.0, st.size * 1.3),
+        }
+    }
+
+    /// The width of `s` on one line, its layout not kept: for the thousands
+    /// of words of a script, whose widths the caller keeps.
+    pub fn measure_once(&mut self, s: &str, st: &TextStyle) -> f32 {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        match self.g.new_layout(s, st, f32::MAX, 10_000.0) {
+            Ok(layout) if unsafe { layout.GetMetrics(&mut m) }.is_ok() => m.widthIncludingTrailingWhitespace,
+            _ => 0.0,
         }
     }
 

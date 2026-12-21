@@ -362,11 +362,14 @@ fn watch_mic_with(tracker: &Tracker, stop: HANDLE, changed: HANDLE, devices_chan
             let Ok(all) = (unsafe { m.GetSessionEnumerator() }) else { continue };
             for i in 0..unsafe { all.GetCount() }.unwrap_or(0) {
                 let Ok(s) = (unsafe { all.GetSession(i) }) else { continue };
+                // Listened to first, then asked: one that starts in between
+                // is heard, not missed for the whole recording.
+                let heard = unsafe { s.RegisterAudioSessionNotification(&events) }.is_ok();
                 if unsafe { s.GetState() }.is_ok_and(|st| st == AudioSessionStateActive) {
                     let pid = s.cast::<IAudioSessionControl2>().ok().and_then(|s2| unsafe { s2.GetProcessId() }.ok()).unwrap_or(0);
                     active.insert(pid);
                 }
-                if unsafe { s.RegisterAudioSessionNotification(&events) }.is_ok() {
+                if heard {
                     watched.push(s);
                 }
             }

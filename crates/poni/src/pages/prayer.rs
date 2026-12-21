@@ -14,7 +14,7 @@
 //! and someone is at the PC; nothing runs for it otherwise.
 //!
 //! Times come from `poni_core::prayer`; the place from `settings.prayer`,
-//! found by Windows' or macOS's location (the app) or picked here.
+//! found by Windows' location (the app) or picked here.
 
 use crate::commands::Command;
 use crate::gfx::{TextStyle, Weight};
@@ -93,19 +93,11 @@ const QURAN: &str = "https://quran.oyenza.com";
 /// The picker's row for whose times and Hijri dates, at its bottom.
 const FOLLOW_H: f32 = 28.0;
 const FOLLOWS: [(PrayerFollow, &str); 2] = [(PrayerFollow::Kemenag, "Kemenag"), (PrayerFollow::Muhammadiyah, "Muhammadiyah (KHGT)")];
-/// Where location is allowed for Oyenza Studio: Windows' Settings › Privacy &
-/// security › Location, or the Mac's System Settings › Privacy & Security ›
-/// Location Services.
-const LOCATION_SETTINGS: &str =
-    if cfg!(windows) { "ms-settings:privacy-location" } else { "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices" };
+/// Where location is allowed: Windows' Settings › Privacy & security › Location.
+const LOCATION_SETTINGS: &str = "ms-settings:privacy-location";
 /// The picker's line when location is off, or when the system couldn't say.
-const DENIED_HINT: &str = if cfg!(windows) {
-    "Windows' location is off for Hihu Island. Turn it on to find your place, or type it."
-} else {
-    "Location Services is off for Hihu Island. Turn it on to find your place, or type it."
-};
-const UNKNOWN_HINT: &str =
-    if cfg!(windows) { "Windows couldn't tell where this PC is. Type your city." } else { "macOS couldn't tell where this Mac is. Type your city." };
+const DENIED_HINT: &str = "Windows' location is off for Hihu Island. Turn it on to find your place, or type it.";
+const UNKNOWN_HINT: &str = "Windows couldn't tell where this PC is. Type your city.";
 const SOUNDS: [(PrayerSound, &str); 3] = [(PrayerSound::Adzan, "Adzan"), (PrayerSound::Tone, "Tone"), (PrayerSound::Silent, "Silent")];
 
 pub fn height(_st: &AppState) -> f32 {
@@ -542,7 +534,7 @@ pub fn set_place(st: &mut AppState, place: Place) {
     st.cmd(Command::SaveSettings);
 }
 
-/// Where Windows or macOS says the PC is, while following the location:
+/// Where Windows says the PC is, while following the location:
 /// the nearest of Kemenag's places when one is close, else the nearest of
 /// those and the world's cities in the squares around, once they're here
 /// ([`cities_came`]). The point stays in memory only.

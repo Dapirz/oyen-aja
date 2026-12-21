@@ -6,6 +6,7 @@
 //! went off, or nobody touched it for a while. Days are local dates
 //! ("2026-11-23"), so they sort as text.
 
+use crate::datetime::{civil_from_days, days_from_civil};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -34,6 +35,13 @@ pub fn day_key(year: i32, month: u8, day: u8) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// A key as days since 1970-01-01.
+fn parse_key(key: &str) -> Option<i64> {
+    let mut p = key.splitn(3, '-');
+    let (y, m, d) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+    Some(days_from_civil(y, m, d))
+}
+
 impl Usage {
     /// Add `secs` of `key` (named `name`, its program at `path`) to `day`.
     pub fn add(&mut self, day: &str, key: &str, name: &str, path: &str, secs: u64) {
@@ -54,11 +62,12 @@ impl Usage {
     /// dated after it, from a clock set wrong). True when any went.
     pub fn prune(&mut self, today: &str) -> bool {
         let before = self.days.len();
-        self.days.retain(|d, _| d.as_str() <= today);
-        while self.days.len() > KEEP_DAYS {
-            let Some(first) = self.days.keys().next().cloned() else { break };
-            self.days.remove(&first);
-        }
+        // By date, not by count: a PC used one day a week keeps no more.
+        let first = parse_key(today).map(|z| z - (KEEP_DAYS as i64 - 1)).map(|z| {
+            let (y, m, d) = civil_from_days(z);
+            day_key(y, m, d)
+        });
+        self.days.retain(|d, _| d.as_str() <= today && first.as_deref().is_none_or(|f| d.as_str() >= f));
         self.days.len() != before
     }
 
@@ -115,6 +124,16 @@ mod tests {
         assert!(u.prune(&day_key(2026, 11, 20)));
         assert_eq!(u.days.keys().cloned().collect::<Vec<_>>(), (14..=20).map(|d| day_key(2026, 11, d)).collect::<Vec<_>>());
         assert!(!u.prune(&day_key(2026, 11, 20)));
+    }
+
+    #[test]
+    fn days_apart_go_by_their_date() {
+        let mut u = Usage::default();
+        for k in [day_key(2026, 11, 30), day_key(2026, 12, 7), day_key(2026, 12, 15), day_key(2026, 12, 21)] {
+            u.add(&k, "a.exe", "A", "", 60);
+        }
+        assert!(u.prune(&day_key(2026, 12, 21)));
+        assert_eq!(u.days.keys().cloned().collect::<Vec<_>>(), [day_key(2026, 12, 15), day_key(2026, 12, 21)]);
     }
 
     #[test]

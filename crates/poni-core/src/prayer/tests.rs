@@ -792,3 +792,17 @@ fn a_world_file_with_a_point_off_the_earth_or_a_broken_clock_is_refused() {
         assert!(World::parse(text).is_err(), "{clock}");
     }
 }
+
+#[test]
+fn a_place_far_ahead_of_its_sun_gets_its_own_date() {
+    // Apia (Samoa): UTC+13 at 171.77 W, so noon there falls on the UTC date before.
+    let apia = Site { lat: -13.83, lng: -171.77, clock: Clock::Fixed(13 * 60), ..jakarta() };
+    let day = parse_day("2026-12-22");
+    let t = day_times(&apia, day).unwrap();
+    for (name, at) in [("subuh", t.subuh), ("dzuhur", t.dzuhur), ("maghrib", t.maghrib)] {
+        assert_eq!(apia.local_day(at), day, "{name}");
+    }
+    // Jakarta is as before: its own sun's day.
+    let j = jakarta();
+    assert_eq!(j.local_day(day_times(&j, day).unwrap().dzuhur), day);
+}

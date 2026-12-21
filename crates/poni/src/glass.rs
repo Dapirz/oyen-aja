@@ -519,6 +519,12 @@ impl Glass {
             }
             return;
         }
+        if monitor != self.monitor && self.stopped.is_some() {
+            // It gave up on the other display; this one may do.
+            self.stopped = None;
+            self.probe_hits = 0;
+            self.monitor = monitor;
+        }
         if self.copy.is_some() && (monitor != self.monitor || rect != self.rect) {
             if monitor != self.monitor {
                 // Another display: duplicate that one instead.

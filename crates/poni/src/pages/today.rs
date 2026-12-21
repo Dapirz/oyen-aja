@@ -417,7 +417,9 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
     };
     let resp = ui.text_input_row(wid("today.input"), input, &mut st.ui.cal_input, placeholder, MAX_TITLE, accent, Some(Icon::Plus));
     if resp.cancelled {
-        st.ui.cal_editing = None;
+        if st.ui.cal_editing.is_some() {
+            st.ui.end_cal_edit();
+        }
         st.ui.cal_input.clear();
     }
     if resp.submitted {
@@ -450,12 +452,14 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
                 st.ui.cal_input.clear();
                 st.save();
             }
+            st.ui.end_cal_edit();
             return;
         }
         let added = if st.ui.cal_task {
             let (typed, title) = agenda::split_time(&st.ui.cal_input);
             let due = agenda::Due { time: typed.or(st.ui.cal_time), remind, every: st.ui.cal_every, ..agenda::Due::on(py, pm, pd) };
             let title = title.to_string();
+            super::tasks::make_room(st, st.day_start_unix());
             st.store.tasks.add_due(&title, st.unix, due).is_some()
         } else {
             st.store.agenda.add(&st.ui.cal_input, py, pm, pd, st.ui.cal_every, remind, st.ui.cal_time).is_some()

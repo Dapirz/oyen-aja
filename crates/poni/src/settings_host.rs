@@ -183,7 +183,7 @@ impl SettingsWindow {
         if capture {
             self.gfx.request_capture(full);
         }
-        let frame = Frame { card: self.card(), own_chrome: true, top: 0.0, still: capture || self.reduce };
+        let frame = Frame { card: self.card(), still: capture || self.reduce };
         let part = only.filter(|_| !capture && !self.gfx.draws_all()).map(|r| crate::gfx::px_rect(r, self.scale(), 1, w, h));
         // A glide's frame draws over exactly the pixels it cleared: whole
         // pixels, one more round what moves.

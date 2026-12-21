@@ -268,8 +268,12 @@ pub fn split_time(text: &str) -> (Option<u16>, &str) {
     let (head, rest) = t.split_at(end);
     let mut parts = head.splitn(2, [':', '.']);
     let (Some(h), Some(m)) = (parts.next(), parts.next()) else { return (None, text) };
+    // Two digits of minutes: "1.5 liter susu" is a title, not 01:05.
+    if m.len() != 2 || !(1..=2).contains(&h.len()) {
+        return (None, text);
+    }
     match (h.parse::<u16>(), m.parse::<u16>()) {
-        (Ok(h), Ok(m)) if h < 24 && m < 60 && m.to_string().len() <= 2 && (1..=2).contains(&h.to_string().len()) && !rest.trim().is_empty() => (Some(h * 60 + m), rest.trim()),
+        (Ok(h), Ok(m)) if h < 24 && m < 60 && !rest.trim().is_empty() => (Some(h * 60 + m), rest.trim()),
         _ => (None, text),
     }
 }
@@ -523,6 +527,8 @@ mod tests {
         assert_eq!(split_time("09:30 Rapat tim"), (Some(570), "Rapat tim"));
         assert_eq!(split_time("7.05 Bangun"), (Some(425), "Bangun"));
         assert_eq!(split_time("25:00 x").0, None);
+        assert_eq!(split_time("1.5 liter susu"), (None, "1.5 liter susu"));
+        assert_eq!(split_time("009:30 x").0, None);
         assert_eq!(split_time("12:30").0, None, "a time alone is the title");
         assert_eq!(split_time("Rapat 09:30").0, None);
         assert_eq!(remind_label(Some(60)), "1h");

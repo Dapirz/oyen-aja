@@ -70,6 +70,8 @@ struct Cache {
     pos: f32,
     vel: f32,
     last_t: Option<f64>,
+    /// A touchpad's part of a notch, kept until it makes a whole line.
+    wheel: f32,
 }
 
 thread_local! {
@@ -97,14 +99,15 @@ impl Cache {
         if key == self.key && !(self.lines.is_empty() && !text.is_empty()) {
             return;
         }
-        if key.2 != self.key.2 {
+        // Another scale, or another script: the old one's words aren't kept.
+        if key.2 != self.key.2 || key.0 != self.key.0 {
             self.widths.clear();
         }
         self.key = key;
         let st = read_style();
         let widths = &mut self.widths;
         let c = &mut *ui.c;
-        self.lines = model::wrap(text, width, |w| *widths.entry(w.to_string()).or_insert_with(|| c.measure(w, &st, f32::MAX).0));
+        self.lines = model::wrap(text, width, |w| *widths.entry(w.to_string()).or_insert_with(|| c.measure_once(w, &st)));
     }
 }
 
@@ -170,7 +173,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let mut cache = take_cache();
     if st.store.script.is_empty() {
         draw_empty(ui, st, area);
-        cache.last_t = None;
+        *cache = Default::default();
     } else {
         draw_reading(ui, st, area, &mut cache);
     }
@@ -234,7 +237,13 @@ fn draw_reading(ui: &mut Ui, st: &mut AppState, area: Rect, cache: &mut Cache) {
     }
     let notches = ui.wheel_in(view);
     if notches != 0.0 {
-        st.script.step(-(notches / WHEEL_LINE).round() as isize, &lines, now);
+        // Whole lines only: a step of none would start the line's time again.
+        cache.wheel += notches / WHEEL_LINE;
+        let whole = cache.wheel.trunc();
+        if whole != 0.0 {
+            cache.wheel -= whole;
+            st.script.step(-whole as isize, &lines, now);
+        }
     }
 
     // Glide to the line to say.

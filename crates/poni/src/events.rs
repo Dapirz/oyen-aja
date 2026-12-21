@@ -81,9 +81,10 @@ pub enum LyricsResult {
 }
 
 pub enum AppEvent {
-    /// The default microphone's mute: on (true) or off; its first report is
-    /// the state at start (`services::audio`).
-    MicMute(bool),
+    /// The default microphone's mute: on (true) or off. `start`: as another
+    /// microphone was found, at start or when the default changed, not a
+    /// change to show (`services::audio`).
+    MicMute { muted: bool, start: bool },
     /// An app took the camera (`on`) or the last one let it go; the app's
     /// name ("" where Windows names it only by a code).
     Camera { on: bool, app: String },
@@ -159,7 +160,7 @@ impl AppEvent {
     /// A short name for the frame-stall log: which handler took the time.
     pub fn kind(&self) -> &'static str {
         match self {
-            AppEvent::MicMute(..) => "AppEvent::MicMute",
+            AppEvent::MicMute { .. } => "AppEvent::MicMute",
             AppEvent::FrontWindow(..) => "AppEvent::FrontWindow",
             AppEvent::ScreenIcon(..) => "AppEvent::ScreenIcon",
             AppEvent::ClipboardText(..) => "AppEvent::ClipboardText",

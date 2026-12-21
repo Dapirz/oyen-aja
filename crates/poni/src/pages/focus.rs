@@ -103,7 +103,7 @@ thread_local! {
     static RING: Cell<RingTween> = const { Cell::new(RingTween::new()) };
     static SEG: Cell<SegTween> = const { Cell::new(SegTween::new()) };
     /// (end of the running phase, its wall-clock minute of the day) for "until HH:MM".
-    static END_MINUTE: Cell<(f64, i64)> = const { Cell::new((f64::NAN, 0)) };
+    static END_MINUTE: Cell<(f64, f64, i64)> = const { Cell::new((f64::NAN, 0.0, 0)) };
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -257,20 +257,24 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
 
 /// Wall-clock time when the running phase ends ("13:20" / "1:20 PM"). The
 /// minute is worked out once per run (keyed on its monotonic end), so a
-/// whole-second wall clock can't make it flicker near a minute boundary.
+/// whole-second wall clock can't make it flicker near a minute boundary; and
+/// again when the wall clock is set or changes zone.
 fn end_clock(st: &AppState, remaining: f64) -> String {
     let key = match st.pomodoro.run {
         RunState::Running { ends_at } => ends_at,
         _ => f64::NAN,
     };
-    let (cached_key, cached_min) = END_MINUTE.with(Cell::get);
-    let m = if cached_key == key {
+    let l = &st.local;
+    let day = poni_core::datetime::days_from_civil(l.year, l.month, l.day) as f64;
+    // How far the wall clock is from the monotonic one: steady but for a second's rounding.
+    let ahead = day * 86_400.0 + l.hour as f64 * 3600.0 + l.minute as f64 * 60.0 + l.second as f64 - st.now;
+    let (cached_key, cached_ahead, cached_min) = END_MINUTE.with(Cell::get);
+    let m = if cached_key == key && (ahead - cached_ahead).abs() < 30.0 {
         cached_min
     } else {
-        let l = &st.local;
         let secs = l.hour as f64 * 3600.0 + l.minute as f64 * 60.0 + l.second as f64 + remaining.max(0.0);
         let m = ((secs / 60.0).floor() as i64).rem_euclid(24 * 60);
-        END_MINUTE.with(|c| c.set((key, m)));
+        END_MINUTE.with(|c| c.set((key, ahead, m)));
         m
     };
     let t = LocalDateTime { hour: (m / 60) as u8, minute: (m % 60) as u8, second: 0, ..st.local };

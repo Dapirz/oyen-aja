@@ -269,22 +269,6 @@ impl Drop for Client {
     }
 }
 
-/// GET `url`; returns (status, body). Worker threads only.
-#[allow(dead_code)] // shared helper for services that need a one-off GET
-pub fn get(url: &str, user_agent: &str) -> Result<(u16, String), String> {
-    get_full(url, user_agent, DEFAULT_TIMEOUT).map(|r| (r.status, r.body)).map_err(|e| e.to_string())
-}
-
-/// GET `url` with a one-shot client, returning the full [`Response`]
-/// (including `Retry-After`). Worker threads only.
-#[allow(dead_code)] // shared helper for services that need a one-off GET
-pub fn get_full(url: &str, user_agent: &str, timeout: Duration) -> Result<Response, FetchError> {
-    let _com = MtaGuard::new();
-    let client = Client::new(user_agent)?;
-    client.get(url, timeout)
-    // `client` drops (and releases its COM object) before `_com`.
-}
-
 fn read_response(resp: &HttpResponseMessage, deadline: Instant) -> Result<Response, FetchError> {
     let status = resp.StatusCode().map_err(|e| other("response without a status", &e))?;
     let status = status.0.clamp(0, u16::MAX as i32) as u16;

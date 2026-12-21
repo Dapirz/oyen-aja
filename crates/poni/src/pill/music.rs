@@ -32,7 +32,7 @@ use crate::gfx::{Image, TextStyle, Weight};
 use crate::icons::Icon;
 use crate::pages::media::{self as classic, Anim, Frame, LyricsCtx};
 use crate::state::AppState;
-use crate::ui::{wid, Ui, WidgetId};
+use crate::ui::{wid, wid_n, Ui, WidgetId};
 use poni_core::datetime::fmt_duration;
 use poni_core::geom::{lerp, palette, Color, Point, Rect};
 use poni_core::addons;
@@ -232,7 +232,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     let bar_x = snap(block.x + slot + TIME_GAP);
     let bar = Rect::new(bar_x, snap(row_cy - BAR_H / 2.0), (snap(block.right() - slot - TIME_GAP) - bar_x).max(0.0), BAR_H);
     if has_dur {
-        let scrub = ui.progress_bar(wid("media_seek"), bar, tl.progress_at(now), palette::TEXT, m.can_seek);
+        let scrub = ui.progress_bar(wid_n("media_seek", wid(&m.track_key)), bar, tl.progress_at(now), palette::TEXT, m.can_seek);
         if scrub.began {
             // A drag starts: the player can get ready for the seek meanwhile.
             acts.push(MediaCmd::Prepare);

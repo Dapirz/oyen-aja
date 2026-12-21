@@ -19,8 +19,10 @@ impl Tray {
             // Ask for the small-icon size so Windows picks hihu.ico's own 16-24 px
             // frames; LoadIconW gives the 32 px one and shrinks it (blurry).
             let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-            let icon = LoadImageW(hinst, PCWSTR(1 as _), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
-                .map(|h| HICON(h.0))
+            // This one is ours to destroy; LoadIconW's are shared.
+            let own = LoadImageW(hinst, PCWSTR(1 as _), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR).map(|h| HICON(h.0));
+            let icon = own
+                .clone()
                 .or_else(|_| LoadIconW(hinst, PCWSTR(1 as _)))
                 .or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
             let mut nid = NOTIFYICONDATAW {
@@ -34,9 +36,12 @@ impl Tray {
             };
             let tip: Vec<u16> = format!("{} {}", crate::version::APP_NAME, crate::version::VERSION).encode_utf16().collect();
             nid.szTip[..tip.len()].copy_from_slice(&tip);
-            if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
-                return Err(windows::core::Error::from_win32());
+            let added = if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() { Ok(()) } else { Err(windows::core::Error::from_win32()) };
+            // The shell keeps a copy.
+            if let Ok(icon) = own {
+                let _ = DestroyIcon(icon);
             }
+            added?;
         }
         Ok(Tray { hwnd })
     }

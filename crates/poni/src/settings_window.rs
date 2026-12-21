@@ -538,11 +538,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             ]
         }
         Section::Island => {
-            // The Mac's island goes where the notch is.
-            let mut shows = Vec::new();
-            if cfg!(windows) {
-                shows.push(item(Key::Display, "Display", Some("The screen the island hangs on"), Ctl::Choice(names(&DISPLAYS), chosen(&DISPLAYS, s.monitor))));
-            }
+            let mut shows = vec![item(Key::Display, "Display", Some("The screen the island hangs on"), Ctl::Choice(names(&DISPLAYS), chosen(&DISPLAYS, s.monitor)))];
             shows.push(item(Key::Position, "Position", Some("Across the top edge; 50 % is the middle"), Ctl::Stepper(position_text(s.island_x))));
             shows.push(switch(Key::LockPosition, "Lock position", Some("Dragging the island doesn't move it"), s.lock_position));
             shows.push(switch(Key::LockShortcut, &format!("Lock with {}", s.lock_key.label()), Some("Locked, it doesn't open and clicks go through it; again to unlock"), s.lock_shortcut));
@@ -1051,11 +1047,6 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
 pub struct Frame {
     /// The card: what the window shows of the content (DIPs).
     pub card: Rect,
-    /// The window draws its own shadow, edge and close button (Windows' is
-    /// borderless); the Mac's window has the system's.
-    pub own_chrome: bool,
-    /// Room at the top of the sidebar for the Mac's window buttons.
-    pub top: f32,
     /// Everything lands where it's going at once: the system asks for less
     /// motion, or a picture is taken.
     pub still: bool,
@@ -1102,6 +1093,8 @@ struct Scroll {
     content_h: f32,
     /// A trackpad's points since the last frame.
     pending: f32,
+    /// The search the content was for: another one starts at its top.
+    query: String,
 }
 
 impl View {
@@ -1376,37 +1369,35 @@ enum Nav {
 fn draw(ui: &mut Ui, st: &mut AppState, section: Section, frame: Frame, light: bool, sc: &mut Scroll, m: &mut Motion) -> Option<Nav> {
     let card = frame.card;
     let sf = surfaces(light);
-    // Windows' borderless window: its own shadow and rounded corners.
-    let radius = if frame.own_chrome { RADIUS } else { 0.0 };
+    // The borderless window: its own shadow and rounded corners.
     ui.c.unthemed(|c| {
-        if frame.own_chrome {
-            let shadow = Color::black(if light { 0.30 } else { 0.55 });
-            c.rrect_shadow(card.offset(0.0, 4.0), RADIUS, shadow, &crate::pill::shape::SHADOW_RAMP);
-        }
-        c.fill_rrect(card, radius, sf.ground);
+        let shadow = Color::black(if light { 0.30 } else { 0.55 });
+        c.rrect_shadow(card.offset(0.0, 4.0), RADIUS, shadow, &crate::pill::shape::SHADOW_RAMP);
+        c.fill_rrect(card, RADIUS, sf.ground);
     });
     // The sidebar: the card's left part in its own shade, rounded only where
     // the card is. Nothing of it reaches past its edge, so no clip is needed
     // (a glide's frame elsewhere doesn't draw it).
     let side = Rect::new(card.x, card.y, SIDEBAR_W, card.h);
     ui.c.unthemed(|c| {
-        c.fill_rrect(side, radius, sf.sidebar);
-        if radius > 0.0 {
-            c.fill_rect(Rect::new(side.right() - radius, side.y, radius, side.h), sf.sidebar);
-        }
+        c.fill_rrect(side, RADIUS, sf.sidebar);
+        c.fill_rect(Rect::new(side.right() - RADIUS, side.y, RADIUS, side.h), sf.sidebar);
     });
     let px = 1.0 / ui.c.scale().max(0.5);
     ui.c.fill_rect(Rect::new(side.right() - px, side.y, px, side.h), RULE);
-    if frame.own_chrome {
-        ui.c.stroke_rrect(card.inset(px / 2.0, px / 2.0), RADIUS, EDGE, px);
-    }
+    ui.c.stroke_rrect(card.inset(px / 2.0, px / 2.0), RADIUS, EDGE, px);
 
-    let picked = draw_sidebar(ui, st, side, section, frame.top, m);
+    let picked = draw_sidebar(ui, st, side, section, m);
+    if picked.is_some() && !st.ui.settings_search.is_empty() {
+        // A section picked while searching shows that section.
+        st.ui.settings_search.clear();
+        ui.request_repaint();
+    }
     let content = Rect::new(side.right() + PAD, card.y, card.right() - side.right() - 2.0 * PAD, card.h);
     let query = st.ui.settings_search.trim().to_lowercase();
     let title = if query.is_empty() { section.title() } else { "Search" };
     ui.c.text(title, Rect::new(content.x, card.y + TITLE_Y, content.w - 40.0 - SEARCH_W, TITLE_H), &TextStyle::new(22.0).weight(Weight::Bold));
-    let close = frame.own_chrome && draw_close(ui, card, m);
+    let close = draw_close(ui, card, m);
     // The search field: whatever is typed while the window has the keyboard.
     let field = Rect::new(content.right() - 44.0 - SEARCH_W, card.y + TITLE_Y + (TITLE_H - SEARCH_H) / 2.0, SEARCH_W, SEARCH_H);
     ui.c.fill_rrect(field, SEARCH_H / 2.0, sf.group);
@@ -1441,12 +1432,20 @@ fn draw(ui: &mut Ui, st: &mut AppState, section: Section, frame: Frame, light: b
     // when another section opens.
     m.content = true;
     // Scrolling: a wheel glides to where it points, a trackpad follows the fingers.
+    let skey = mkey(wid("settingswin.scroll"), K_Y);
+    if sc.query != query {
+        sc.query = query.clone();
+        sc.to = 0.0;
+        sc.pending = 0.0;
+        // The rows are others: theirs start where they're going.
+        m.leave_section();
+        m.jump(skey, 0.0);
+    }
     let max_scroll = (sc.content_h - view.h + 16.0).max(0.0);
     let wheel = ui.wheel_in(view);
     if wheel != 0.0 {
         sc.to -= wheel * WHEEL_STEP;
     }
-    let skey = mkey(wid("settingswin.scroll"), K_Y);
     if sc.pending != 0.0 {
         sc.to = (sc.to - sc.pending).clamp(0.0, max_scroll);
         sc.pending = 0.0;
@@ -1462,11 +1461,32 @@ fn draw(ui: &mut Ui, st: &mut AppState, section: Section, frame: Frame, light: b
     let mut y = view.y - sc.at;
     let x = content.x;
     let shown_blocks = if query.is_empty() { blocks(section, st) } else { search(st, &query) };
+    let first_hit = ui.hits.len();
     for (bi, b) in shown_blocks.into_iter().enumerate() {
         y = draw_block(ui, st, &b, bi, Rect::new(x, y, content.w, 0.0), view, &sf, m);
     }
     ui.c.unclip();
+    // What's scrolled out of the view takes no clicks: the add-ons' rows
+    // are also the island's page, and know nothing of this window's view.
+    let mut i = 0;
+    ui.hits.retain_mut(|h| {
+        i += 1;
+        if i <= first_hit {
+            return true;
+        }
+        match visible(h.rect, view) {
+            Some(r) => {
+                h.rect = r;
+                true
+            }
+            None => false,
+        }
+    });
     sc.content_h = y + sc.at - view.y;
+    if sc.to > (sc.content_h - view.h + 16.0).max(0.0) {
+        // The content got shorter: once more, from its end.
+        ui.request_repaint();
+    }
     // The edge the content scrolls under.
     if sc.at > 0.5 {
         ui.c.fill_rect(Rect::new(view.x, view.y, view.w, px), RULE);
@@ -1558,17 +1578,16 @@ fn draw_close(ui: &mut Ui, card: Rect, m: &mut Motion) -> bool {
 
 /// The sidebar: the app's tile and the window's name, then a row per section
 /// (About at the bottom). The highlight glides to the section picked.
-/// `top`: room for the Mac's window buttons.
-fn draw_sidebar(ui: &mut Ui, st: &mut AppState, side: Rect, section: Section, top: f32, m: &mut Motion) -> Option<Section> {
-    let icon_c = Point::new(side.x + 20.0 + 12.0, side.y + top + 32.0);
+fn draw_sidebar(ui: &mut Ui, st: &mut AppState, side: Rect, section: Section, m: &mut Motion) -> Option<Section> {
+    let icon_c = Point::new(side.x + 20.0 + 12.0, side.y + 32.0);
     crate::logo::app_icon(ui.c, icon_c, 24.0);
-    ui.c.text("Advanced settings", Rect::new(icon_c.x + 20.0, side.y + top + 20.0, side.w - 60.0, 24.0), &TextStyle::headline());
+    ui.c.text("Advanced settings", Rect::new(icon_c.x + 20.0, side.y + 20.0, side.w - 60.0, 24.0), &TextStyle::headline());
     let list = sections(st);
     let about_at = side.bottom() - 12.0 - NAV_H;
     // A heading over each group: the island's own, then the features.
     let first_feature = list.iter().position(|s| s.feature()).unwrap_or(list.len());
     let heads = |i: usize| if i >= first_feature { 2.0 } else { 1.0 };
-    let row_y = |i: usize, s: Section| if s == Section::About { about_at } else { side.y + top + NAV_Y - 8.0 + heads(i) * NAV_HEAD + i as f32 * (NAV_H + NAV_GAP) };
+    let row_y = |i: usize, s: Section| if s == Section::About { about_at } else { side.y + NAV_Y - 8.0 + heads(i) * NAV_HEAD + i as f32 * (NAV_H + NAV_GAP) };
     let head_st = TextStyle::caption().weight(Weight::Semibold).color(palette::TEXT_FAINT);
     ui.c.text("ISLAND", Rect::new(side.x + 20.0, row_y(0, Section::General) - NAV_HEAD + 2.0, side.w - 40.0, NAV_HEAD - 4.0), &head_st);
     if first_feature < list.len() {
@@ -2480,12 +2499,10 @@ mod tests {
     fn the_sidebar_has_room_for_every_section_at_full_height() {
         // Every section but About is a row from the top, About sits 12 DIPs
         // above the card's bottom (`draw_sidebar`), with Prayer times
-        // shown. The Mac's window buttons take
-        // `TITLEBAR` (28) of its 600.
+        // shown.
         let rows = (Section::ALL.len() - 1) as f32;
         let last = NAV_Y + rows * (NAV_H + NAV_GAP) - NAV_GAP;
         assert!(last + NAV_GAP <= CARD_H - 12.0 - NAV_H, "Windows: {last}");
-        assert!(28.0 + last + NAV_GAP <= 600.0 - 12.0 - NAV_H, "Mac: {last}");
     }
 
     #[test]

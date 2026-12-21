@@ -125,18 +125,18 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let dt = if stale { 0.0 } else { (now - anim.last_draw).clamp(0.0, 0.05) as f32 };
     let mut moving = false;
     let day_start = st.day_start_unix();
-    if st.store.tasks.tasks.len() >= MAX_TASKS {
-        make_room(st, day_start);
-    }
+    make_room(st, day_start);
     let full = st.store.tasks.tasks.len() >= MAX_TASKS;
 
     // ---- Input: the list's first row, sharing its checkbox and text columns.
     // When the next task is due: a click opens a month to pick the day from.
     let today = poni_core::datetime::days_from_civil(st.local.year, st.local.month, st.local.day);
+    // A pick left from an earlier day is today's.
+    st.ui.task_due = st.ui.task_due.map(|d| d.max(today));
     let due_word = match st.ui.task_due {
         None => "No date".to_string(),
-        Some(off) => {
-            let mut w = due_pick_label(today, off);
+        Some(day) => {
+            let mut w = due_pick_label(today, day - today);
             if let Some(t) = st.ui.task_time {
                 w = format!("{w} {}", poni_core::agenda::fmt_time(t));
             }
@@ -155,7 +155,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         st.ui.task_pick_month = if picking {
             None
         } else {
-            let (y, m, _) = poni_core::datetime::civil_from_days(today + i64::from(st.ui.task_due.unwrap_or(0)));
+            let (y, m, _) = poni_core::datetime::civil_from_days(st.ui.task_due.unwrap_or(today));
             Some((y, m))
         };
     }
@@ -303,9 +303,7 @@ fn submit(ui: &mut Ui, st: &mut AppState, anim: &mut ListAnim, day_start: i64) {
     }
     let id = match st.ui.task_due {
         None => st.store.tasks.add(&st.ui.task_input, st.unix),
-        Some(n) => {
-            let t = st.local;
-            let day = poni_core::datetime::days_from_civil(t.year, t.month, t.day) + i64::from(n);
+        Some(day) => {
             let (year, month, d) = poni_core::datetime::civil_from_days(day);
             let due = poni_core::agenda::Due { year, month, day: d, time: st.ui.task_time, remind: st.ui.task_remind, every: st.ui.task_every, anchor: 0 };
             st.store.tasks.add_due(&st.ui.task_input, st.unix, due)
@@ -368,7 +366,10 @@ fn restore(st: &mut AppState, anim: &mut ListAnim) {
 /// Done tasks from earlier days are never shown (`display_order` lists only
 /// today's), yet they count toward `MAX_TASKS`. Once the list is full, drop
 /// those hidden ones so the user isn't blocked by tasks they cannot see.
-fn make_room(st: &mut AppState, day_start: i64) {
+pub(crate) fn make_room(st: &mut AppState, day_start: i64) {
+    if st.store.tasks.tasks.len() < MAX_TASKS {
+        return;
+    }
     let before = st.store.tasks.tasks.len();
     st.store.tasks.tasks.retain(|t| !t.done || t.done_unix.is_some_and(|d| d >= day_start));
     let removed = before - st.store.tasks.tasks.len();
@@ -589,7 +590,7 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
     let first = days_from_civil(y, m, 1);
     let start = first - (i64::from(weekday_from_days(first)) + 6) % 7;
     let top = grid.y + PICK_TITLE_H + PICK_INITIALS_H;
-    let picked = st.ui.task_due.map(|o| today + i64::from(o));
+    let picked = st.ui.task_due;
     let num = TextStyle::caption().tabular().center();
     let radius = PICK_CELL_H / 2.0 - 1.0;
     let mut chose = None;
@@ -625,7 +626,7 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
         }
     }
     if let Some(day) = chose {
-        st.ui.task_due = Some((day - today) as u16);
+        st.ui.task_due = Some(day);
     }
     // Beside the month, a row each: quick days; the time and the reminder;
     // the repeat; No date and Done.
@@ -638,7 +639,7 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
         let pr = Rect::new(x, row_y(0.0), w, PILL_SMALL);
         let style = if Some(*day) == picked { PillStyle::UtilityAccent(st.accent) } else { PillStyle::Utility };
         if ui.pill(wid_n("tasks.pick.quick", i as u64), pr, label, None, style).clicked {
-            st.ui.task_due = Some((day - today) as u16);
+            st.ui.task_due = Some(*day);
         }
         x = pr.right() + 6.0;
     }
@@ -657,7 +658,7 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
             }
         };
         if st.ui.task_due.is_none() {
-            st.ui.task_due = Some(0);
+            st.ui.task_due = Some(today);
         }
     }
     let mut x = tr.right() + 6.0;
@@ -691,7 +692,7 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
         let i = all.iter().position(|x| *x == remind).unwrap_or(0);
         st.ui.task_remind = all[(i + 1) % all.len()];
         if st.ui.task_due.is_none() {
-            st.ui.task_due = Some(0);
+            st.ui.task_due = Some(today);
         }
     }
     // The repeat: once, or every n days, weeks, months, years.
@@ -703,7 +704,7 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
     if ui.pill(wid("tasks.pick.every"), er, &elabel, None, estyle).clicked {
         st.ui.task_every = every.next_kind();
         if st.ui.task_due.is_none() {
-            st.ui.task_due = Some(0);
+            st.ui.task_due = Some(today);
         }
     }
     if !every.is_once() {
@@ -737,9 +738,9 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
 /// The due pick's day, `off` days after `today` (days since 1970):
 /// Today, Tomorrow, a weekday this week, else the date (with its year
 /// when it isn't this one).
-fn due_pick_label(today: i64, off: u16) -> String {
+fn due_pick_label(today: i64, off: i64) -> String {
     use poni_core::datetime::{civil_from_days, weekday_from_days, MONTH_SHORT, WEEKDAY_SHORT};
-    let day = today + i64::from(off);
+    let day = today + off;
     let (y, m, d) = civil_from_days(day);
     let month = MONTH_SHORT[(m.clamp(1, 12) - 1) as usize];
     match off {
