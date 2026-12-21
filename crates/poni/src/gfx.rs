@@ -440,6 +440,12 @@ struct GpuTarget {
 const MICROSOFT_VENDOR: u32 = 0x1414;
 const BASIC_RENDER_DEVICE: u32 = 0x8C;
 
+/// How the app's Direct3D devices are made. The driver runs no worker
+/// threads of its own: they're for games, and on Intel's UHD Graphics they
+/// held 10 MB for an island that draws a few rounded shapes.
+pub const DEVICE_FLAGS: D3D11_CREATE_DEVICE_FLAG =
+    D3D11_CREATE_DEVICE_FLAG(D3D11_CREATE_DEVICE_BGRA_SUPPORT.0 | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS.0);
+
 /// A Direct3D 11 device that Direct2D can draw with: the GPU, else WARP.
 unsafe fn create_d3d_device() -> Result<(ID3D11Device, ID3D11DeviceContext, bool)> {
     let levels = [
@@ -456,7 +462,7 @@ unsafe fn create_d3d_device() -> Result<(ID3D11Device, ID3D11DeviceContext, bool
         // Runtimes that don't know 11.1 reject the whole list: retry without it.
         for lv in [&levels[..], &levels[1..]] {
             let (mut dev, mut ctx) = (None, None);
-            match D3D11CreateDevice(None, driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, Some(lv), D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx)) {
+            match D3D11CreateDevice(None, driver, HMODULE::default(), DEVICE_FLAGS, Some(lv), D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx)) {
                 Ok(()) => {
                     if let (Some(d), Some(c)) = (dev, ctx) {
                         return Ok((d, c, warp));

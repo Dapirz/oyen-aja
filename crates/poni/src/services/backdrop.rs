@@ -169,7 +169,7 @@ fn luid(adapter: &IDXGIAdapter1) -> Option<(u32, i32)> {
 unsafe fn device_on(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_9_3];
     let (mut dev, mut ctx) = (None, None);
-    D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, Some(&levels), D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
+    D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), crate::gfx::DEVICE_FLAGS, Some(&levels), D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
     match (dev, ctx) {
         (Some(d), Some(c)) => Ok((d, c)),
         _ => Err(windows::Win32::Foundation::E_FAIL.into()),
