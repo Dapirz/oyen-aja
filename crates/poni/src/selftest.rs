@@ -1818,6 +1818,12 @@ impl SelfTest {
                 // The writers' time counts from the last capture where that
                 // came after the scene deadline (the Diorama theme's pictures).
                 if all_done || (elapsed > deadline && now - since > WRITE_DEADLINE - SCENE_DEADLINE) {
+                    // What the pages left in memory goes, and the island
+                    // still draws after it (`Gfx::rest`, `Gfx::trim`).
+                    let (before, after) = app.selftest_rest();
+                    let (_, _, px, _) = app.selftest_capture();
+                    let drawn = px.chunks_exact(4).any(|p| p[3] > 0);
+                    self.checks.push(check("rest-lets-go", after < before && drawn, format!("{before} text layouts -> {after}, drawn after: {drawn}")));
                     let code = self.finish(all_done, now - since);
                     self.phase = Phase::Done(code);
                     return Some(code);

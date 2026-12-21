@@ -85,6 +85,14 @@ const UNLOCK_GRACE_S: f64 = 2.0;
 /// Clipboard history: one-shot, set for when the first unpinned copy
 /// expires (at most 6 hours ahead, then set again), only while there is one.
 const TIMER_CLIP_EXPIRE: usize = 16;
+/// The island closed and stayed closed this long: what drawing its pages left
+/// in memory goes back to Windows. Set by each close and gone with the next
+/// open; long enough that opening it again right away finds everything
+/// still there. It fires twice, then stops: `Gfx::rest`, and once the GPU is
+/// done with what that let go of, `Gfx::trim`.
+const TIMER_REST: usize = 17;
+const REST_AFTER_MS: u32 = 20_000;
+const REST_TRIM_MS: u32 = 1000;
 /// Clipboard saves: one write at a time, and the newest request wins.
 static CLIP_WRITE: Mutex<()> = Mutex::new(());
 static CLIP_LATEST: AtomicU64 = AtomicU64::new(0);
@@ -555,6 +563,8 @@ pub struct App {
     language_looks: u8,
     /// Looks left to put Windows' brightness pop-up away.
     osd_looks: u8,
+    /// TIMER_REST fired once since the island closed; next it trims.
+    rested: bool,
     /// The minute (local, from 1970) up to which event reminders were shown.
     agenda_done: i64,
     /// Another app's media while a song plays, and since when: it takes the
@@ -822,6 +832,7 @@ impl App {
             lock_hotkey_failed: false,
             language_looks: 0,
             osd_looks: 0,
+            rested: false,
             agenda_done: 0,
             media_wait: None,
             media_let: None,
@@ -2011,6 +2022,19 @@ impl App {
                 self.clip_schedule();
                 self.request_frame();
             }
+            TIMER_REST => {
+                unsafe {
+                    let _ = KillTimer(self.hwnd, TIMER_REST);
+                }
+                // An open island clears the timer: this is a closed one.
+                if std::mem::take(&mut self.rested) {
+                    self.gfx.trim();
+                } else {
+                    self.gfx.rest();
+                    self.rested = true;
+                    unsafe { SetTimer(self.hwnd, TIMER_REST, REST_TRIM_MS, None) };
+                }
+            }
             TIMER_AGENDA => {
                 unsafe {
                     let _ = KillTimer(self.hwnd, TIMER_AGENDA);
@@ -2830,6 +2854,9 @@ impl App {
     fn expand(&mut self) {
         if !self.expanded {
             self.expanded = true;
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_REST);
+            }
             self.retry_lock_hotkey();
             self.st.ui.ping_graph = false;
             self.cancel_hover();
@@ -2913,6 +2940,10 @@ impl App {
     fn collapse(&mut self) {
         if self.expanded {
             self.expanded = false;
+            self.rested = false;
+            unsafe {
+                SetTimer(self.hwnd, TIMER_REST, REST_AFTER_MS, None);
+            }
             // Today's calendar opens on this month and today again, with
             // no edit left half done; Prayer on its times, not its place list.
             self.st.ui.cal_month = None;
@@ -5579,6 +5610,15 @@ impl App {
         self.frame(&mut d, None);
         let r = self.capture_rect;
         (r.right - r.left, r.bottom - r.top, self.gfx.take_capture(), (self.surface.x + r.left, self.surface.y + r.top))
+    }
+
+    /// Let go of the drawing caches as a while after a close (`TIMER_REST`):
+    /// text layouts kept before and after.
+    pub fn selftest_rest(&mut self) -> (usize, usize) {
+        let before = self.gfx.layouts_kept();
+        self.gfx.rest();
+        self.gfx.trim();
+        (before, self.gfx.layouts_kept())
     }
 
     /// The window's screen rectangle as laid out (left, top, width, height).

@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use windows::core::{w, Interface, Result, GUID, HRESULT, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{BOOL, COLORREF, E_NOTIMPL, HMODULE, HWND, POINT, RECT, SIZE};
+use windows::Win32::Foundation::{BOOL, COLORREF, E_NOTIMPL, HANDLE, HMODULE, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -46,6 +46,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
 use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, UpdateLayeredWindowIndirect, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO};
 
 // ---------------------------------------------------------------- images
@@ -1355,6 +1356,42 @@ impl Gfx {
             self.layouts.retain(|_, (_, used)| *used >= keep_after);
         }
         r
+    }
+
+    /// Let go of what earlier frames left behind and the last one didn't use:
+    /// text layouts, pictures and offscreen layers. The sweep in [`Gfx::end`] only runs while frames are
+    /// drawn, so an island at rest would keep all of its last page. The next
+    /// frame makes again what it needs; what's on screen stays.
+    pub fn rest(&mut self) {
+        let last = self.frame_no;
+        self.layouts.retain(|_, (_, used)| *used >= last);
+        let used = &self.used_bitmaps;
+        self.bitmaps.retain(|k, _| used.contains(k));
+        self.layers.clear();
+        if let Some(g) = self.gpu.as_ref() {
+            unsafe { g.ctx.Flush() };
+        }
+    }
+
+    /// Hand memory nothing uses any more back to Windows: the graphics
+    /// driver's scratch buffers and the heap's empty pages. Some time after
+    /// [`Gfx::rest`]: the driver frees only what the GPU has finished with,
+    /// and a trim right behind it often gave back nothing.
+    pub fn trim(&self) {
+        if let Some(d) = self.gpu.as_ref().and_then(|g| g.d3d.cast::<IDXGIDevice3>().ok()) {
+            unsafe { d.Trim() };
+        }
+        // HEAP_OPTIMIZE_RESOURCES_INFORMATION: version 1, no flags; no heap
+        // named means every heap of the process.
+        let info = [1u32, 0];
+        unsafe {
+            let _ = HeapSetInformation(HANDLE::default(), HeapOptimizeResources, Some(info.as_ptr().cast()), std::mem::size_of_val(&info));
+        }
+    }
+
+    /// Text layouts in the cache (self-test).
+    pub fn layouts_kept(&self) -> usize {
+        self.layouts.len()
     }
 
     /// Show the frame. The window sits at (`x`, `y`) screen pixels.
