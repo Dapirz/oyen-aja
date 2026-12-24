@@ -85,6 +85,8 @@ pub enum AppEvent {
     /// microphone was found, at start or when the default changed, not a
     /// change to show (`services::audio`).
     MicMute { muted: bool, start: bool },
+    /// The mute shortcut ran: the microphone is muted now, or None without one.
+    MicToggled(Option<bool>),
     /// An app took the camera (`on`) or the last one let it go; the app's
     /// name ("" where Windows names it only by a code).
     Camera { on: bool, app: String },
@@ -113,6 +115,11 @@ pub enum AppEvent {
     AppleMusic(AppleMusicStatus),
     /// Master volume changed (0..=1).
     Volume { level: f32, muted: bool },
+    /// The default audio output is another one now (`id` "": none), or with
+    /// `start`, the one found at start. `by_bluetooth`: a Bluetooth device
+    /// came or went, which has a pop-up of its own. `old_headphones` and
+    /// `old_active`: what the one before was, and whether it's still there.
+    Output { id: String, name: String, headphones: bool, by_bluetooth: bool, old_headphones: bool, old_active: bool, start: bool },
     Power(PowerState),
     Bluetooth { name: String, connected: bool, battery: Option<u8>, audio: bool },
     /// A full-screen app took over (or left) the island's monitor. `true` is
@@ -161,6 +168,7 @@ impl AppEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             AppEvent::MicMute { .. } => "AppEvent::MicMute",
+            AppEvent::MicToggled(..) => "AppEvent::MicToggled",
             AppEvent::FrontWindow(..) => "AppEvent::FrontWindow",
             AppEvent::ScreenIcon(..) => "AppEvent::ScreenIcon",
             AppEvent::ClipboardText(..) => "AppEvent::ClipboardText",
@@ -185,6 +193,7 @@ impl AppEvent {
             AppEvent::MediaArt { .. } => "AppEvent::MediaArt",
             AppEvent::Lyrics { .. } => "AppEvent::Lyrics",
             AppEvent::Volume { .. } => "AppEvent::Volume",
+            AppEvent::Output { .. } => "AppEvent::Output",
             AppEvent::Bluetooth { .. } => "AppEvent::Bluetooth",
             AppEvent::ShelfThumb { .. } => "AppEvent::ShelfThumb",
             AppEvent::Addon { .. } => "AppEvent::Addon",

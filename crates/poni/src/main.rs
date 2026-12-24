@@ -43,6 +43,8 @@ mod pill;
 #[cfg(windows)]
 mod paths;
 #[cfg(windows)]
+mod player;
+#[cfg(windows)]
 mod png;
 #[cfg(windows)]
 mod selftest;

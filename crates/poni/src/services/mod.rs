@@ -119,6 +119,11 @@ impl Services {
         }
     }
 
+    /// The mute shortcut: false when the audio thread isn't there to take it.
+    pub fn toggle_mic(&self) -> bool {
+        self.audio.as_ref().is_some_and(|a| a.toggle_mic())
+    }
+
     pub fn other_lyrics(&self, s: &MediaSession) {
         if let Some(l) = &self.lyrics {
             l.other_copy(s);

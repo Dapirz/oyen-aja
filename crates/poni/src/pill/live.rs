@@ -119,6 +119,7 @@ fn phase_color(p: Phase) -> Color {
     match p {
         Phase::Focus => palette::ORANGE,
         Phase::ShortBreak | Phase::LongBreak => palette::GREEN,
+        Phase::Timer => palette::BLUE,
     }
 }
 

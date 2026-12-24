@@ -176,6 +176,15 @@ pub fn app_of(hwnd: HWND, own_pid: u32) -> Option<Front> {
     Some(Front { key, name, path })
 }
 
+/// The program path behind window `hwnd` (a Store app's own process behind
+/// its frame); None for Hihu itself or one that can't be told.
+pub fn path_of(hwnd: HWND, own_pid: u32) -> Option<String> {
+    match locate(hwnd, own_pid) {
+        Located::Path(p) => Some(p),
+        _ => None,
+    }
+}
+
 /// Which app a window belongs to, as far as it can be told.
 pub enum Key {
     /// No window, or one of Hihu's own: says nothing about what's in front.

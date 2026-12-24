@@ -91,6 +91,47 @@ impl LockKey {
     }
 }
 
+/// The keys that mute the microphone (Settings > Pop-ups). All hold Ctrl and
+/// Alt, and none is one the island's lock or the script reader can take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MicKey {
+    #[serde(rename = "ctrl_alt_shift_m")]
+    CtrlAltShiftM,
+    #[serde(rename = "ctrl_alt_f11")]
+    CtrlAltF11,
+    /// Ctrl+Alt+M, and what a value this version doesn't know reads as
+    /// (`other` has to be the last variant).
+    #[default]
+    #[serde(other, rename = "ctrl_alt_m")]
+    CtrlAltM,
+}
+
+impl MicKey {
+    pub const ALL: [MicKey; 3] = [MicKey::CtrlAltM, MicKey::CtrlAltShiftM, MicKey::CtrlAltF11];
+
+    /// As written on screen.
+    pub fn label(self) -> &'static str {
+        match self {
+            MicKey::CtrlAltM => "Ctrl+Alt+M",
+            MicKey::CtrlAltShiftM => "Ctrl+Alt+Shift+M",
+            MicKey::CtrlAltF11 => "Ctrl+Alt+F11",
+        }
+    }
+
+    /// Whether Shift is held with Ctrl and Alt.
+    pub fn shift(self) -> bool {
+        self == MicKey::CtrlAltShiftM
+    }
+
+    /// The Windows virtual-key code of the last key.
+    pub fn vk(self) -> u32 {
+        match self {
+            MicKey::CtrlAltM | MicKey::CtrlAltShiftM => 0x4D,
+            MicKey::CtrlAltF11 => 0x7A,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MonitorChoice {
@@ -114,6 +155,18 @@ fn version_zero() -> u32 {
 pub struct LockApp {
     pub key: String,
     pub name: String,
+}
+
+/// How many audio outputs keep a lyrics shift of their own.
+pub const DEVICE_OFFSETS: usize = 16;
+
+/// One audio output's lyrics shift (`Settings::lyrics_device_offsets`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceOffset {
+    /// Windows' endpoint id.
+    pub id: String,
+    pub ms: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,6 +262,9 @@ pub struct Settings {
     /// before it rests as if nothing played: 0 at once, `None` for as long
     /// as the song stays paused. At most an hour.
     pub paused_linger_s: Option<u32>,
+    /// Pause the song when the headphones it plays through go away, so it
+    /// doesn't carry on through the speakers.
+    pub pause_on_unplug: bool,
     /// The sung line on the closed island: its size (DIPs, 11..=18; 13 is
     /// the body text's) and whether it's bold (semibold) or regular.
     pub lyrics_size: u32,
@@ -218,9 +274,15 @@ pub struct Settings {
     pub lyrics_pronunciation: bool,
     /// Shift synced lyrics: positive shows each line earlier (ms).
     pub lyrics_offset_ms: i32,
+    /// A further shift for one audio output (some headphones lag), added to
+    /// `lyrics_offset_ms` while Windows plays through it. Changed last, kept
+    /// last; at most [`DEVICE_OFFSETS`], none at zero.
+    pub lyrics_device_offsets: Vec<DeviceOffset>,
     pub hud_volume: bool,
     pub hud_power: bool,
     pub hud_bluetooth: bool,
+    /// A pop-up naming the audio output when Windows switches to another.
+    pub hud_output: bool,
     /// The volume keys change the volume through the island (2 % a press),
     /// so Windows' own volume flyout stays away.
     pub hud_volume_keys: bool,
@@ -231,6 +293,11 @@ pub struct Settings {
     pub hud_brightness: bool,
     /// A pop-up when the microphone is muted or back on.
     pub hud_mic: bool,
+    /// A global shortcut mutes the default microphone and unmutes it (off
+    /// unless switched on: other apps lose the combination).
+    pub mic_shortcut: bool,
+    /// The combination that shortcut is (Ctrl+Alt+M unless picked).
+    pub mic_key: MicKey,
     /// A pop-up when an app turns the camera on, and when it goes off.
     pub hud_camera: bool,
     /// A dot on the closed island while an app uses the camera (green) or
@@ -326,6 +393,10 @@ pub struct PrayerSettings {
     pub iqomah_min: [u32; 5],
     /// Count down to Dzuhur's iqomah on Fridays too (off: Jumat has none).
     pub iqomah_friday: bool,
+    /// Say when Subuh's time ends, at sunrise (Syuruq).
+    pub syuruq: bool,
+    /// And this many minutes before it (0 = only at sunrise).
+    pub syuruq_before_min: u32,
     /// Pause music that is playing when the adzan starts (it stays paused).
     pub pause_music: bool,
     /// Kemenag's times and calendar, or Muhammadiyah's.
@@ -336,6 +407,11 @@ impl PrayerSettings {
     /// Each prayer's wait for its iqomah, as `prayer` counts it.
     pub fn iqomah_wait(&self) -> crate::prayer::IqomahWait {
         crate::prayer::IqomahWait { minutes: self.iqomah_min, friday: self.iqomah_friday }
+    }
+
+    /// Syuruq's minutes before sunrise, None while the reminder is off.
+    pub fn syuruq_before(&self) -> Option<u32> {
+        self.syuruq.then_some(self.syuruq_before_min)
     }
 }
 
@@ -349,6 +425,8 @@ impl Default for PrayerSettings {
             remind_before_min: 10,
             iqomah_min: [10; 5],
             iqomah_friday: false,
+            syuruq: false,
+            syuruq_before_min: 10,
             pause_music: true,
             follow: PrayerFollow::Kemenag,
         }
@@ -390,19 +468,24 @@ impl Default for Settings {
             cal_tasks: false,
             song_title_stays: true,
             paused_linger_s: Some(30),
+            pause_on_unplug: true,
             lyrics_size: 13,
             lyrics_bold: true,
             lyrics: true,
             lyrics_pronunciation: true,
             lyrics_offset_ms: 0,
+            lyrics_device_offsets: Vec::new(),
             hud_volume: true,
             hud_power: true,
             hud_bluetooth: true,
+            hud_output: true,
             hud_volume_keys: true,
             hud_locks: true,
             hud_language: true,
             hud_brightness: true,
             hud_mic: true,
+            mic_shortcut: false,
+            mic_key: MicKey::default(),
             hud_camera: true,
             privacy_dot: false,
             open_on_click: false,
@@ -437,6 +520,23 @@ impl Settings {
     /// only then: one switched off by hand stays off.
     pub fn addon_unset(&self, id: &str) -> bool {
         !self.addons.contains_key(id)
+    }
+
+    /// The lyrics shift kept for the audio output `id` (ms, 0: none).
+    pub fn device_offset_ms(&self, id: &str) -> i32 {
+        self.lyrics_device_offsets.iter().find(|d| d.id == id).map_or(0, |d| d.ms)
+    }
+
+    /// Keeps `ms` for the output `id`; zero forgets it, and past
+    /// [`DEVICE_OFFSETS`] the one changed longest ago goes.
+    pub fn set_device_offset_ms(&mut self, id: &str, ms: i32) {
+        let list = &mut self.lyrics_device_offsets;
+        list.retain(|d| d.id != id);
+        if ms != 0 && !id.is_empty() {
+            list.push(DeviceOffset { id: id.to_string(), ms: ms.clamp(-5000, 5000) });
+        }
+        let over = list.len().saturating_sub(DEVICE_OFFSETS);
+        list.drain(..over);
     }
 
     /// Clamp values a user may have hand-edited into nonsense.
@@ -491,6 +591,12 @@ impl Settings {
         self.step_aside = false;
         self.hover_delay_ms = self.hover_delay_ms.min(2000);
         self.lyrics_offset_ms = self.lyrics_offset_ms.clamp(-5000, 5000);
+        for d in &mut self.lyrics_device_offsets {
+            d.ms = d.ms.clamp(-5000, 5000);
+        }
+        self.lyrics_device_offsets.retain(|d| d.ms != 0 && !d.id.is_empty());
+        let over = self.lyrics_device_offsets.len().saturating_sub(DEVICE_OFFSETS);
+        self.lyrics_device_offsets.drain(..over);
         self.lyrics_size = self.lyrics_size.clamp(11, 18);
         self.clipboard_max = self.clipboard_max.clamp(5, 500);
         self.clipboard_keep_s = self.clipboard_keep_s.map(|s| s.clamp(60, 365 * 86_400));
@@ -512,6 +618,7 @@ impl Settings {
         p.long_break_min = p.long_break_min.clamp(1, 120);
         p.long_every = p.long_every.min(12);
         self.prayer.remind_before_min = self.prayer.remind_before_min.min(60);
+        self.prayer.syuruq_before_min = self.prayer.syuruq_before_min.min(60);
         for m in &mut self.prayer.iqomah_min {
             *m = (*m).min(60);
         }
@@ -522,6 +629,46 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_audio_output_keeps_its_own_lyrics_shift() {
+        let mut s = Settings::default();
+        assert_eq!(s.device_offset_ms("a"), 0);
+        s.set_device_offset_ms("a", -200);
+        s.set_device_offset_ms("b", 9000);
+        assert_eq!((s.device_offset_ms("a"), s.device_offset_ms("b"), s.device_offset_ms("c")), (-200, 5000, 0));
+        // Back to zero, or with no output known: nothing is kept.
+        s.set_device_offset_ms("a", 0);
+        s.set_device_offset_ms("", 100);
+        assert_eq!(s.lyrics_device_offsets.len(), 1);
+        // The one changed longest ago makes room.
+        for i in 0..DEVICE_OFFSETS {
+            s.set_device_offset_ms(&format!("d{i}"), 100);
+        }
+        assert_eq!((s.lyrics_device_offsets.len(), s.device_offset_ms("b"), s.device_offset_ms("d0")), (DEVICE_OFFSETS, 0, 100));
+        // A hand-edited file is put in order.
+        let s: Settings = serde_json::from_str(r#"{"lyrics_device_offsets":[{"id":"a","ms":0},{"id":"b","ms":-90000},{"ms":5}]}"#).unwrap();
+        let s = s.sanitized();
+        assert_eq!(s.lyrics_device_offsets, vec![DeviceOffset { id: "b".into(), ms: -5000 }]);
+        assert!(s.hud_output && s.pause_on_unplug);
+    }
+
+    #[test]
+    fn the_mic_shortcut_is_off_and_never_a_lock_combination() {
+        let old: Settings = serde_json::from_str(r#"{"hud_mic":true}"#).unwrap();
+        assert!(!old.mic_shortcut);
+        assert_eq!(old.mic_key, MicKey::CtrlAltM);
+        for k in MicKey::ALL {
+            let back: MicKey = serde_json::from_str(&serde_json::to_string(&k).unwrap()).unwrap();
+            assert_eq!(back, k);
+            // Windows gives a combination to one registration only.
+            assert!(LockKey::ALL.iter().all(|l| (l.shift(), l.vk()) != (k.shift(), k.vk())), "{}", k.label());
+            // Alt+Shift+S is the script reader's; these all hold Ctrl.
+            assert!(k.label().starts_with("Ctrl+Alt+"));
+        }
+        let odd: Settings = serde_json::from_str(r#"{"mic_key":"win_m"}"#).unwrap();
+        assert_eq!(odd.mic_key, MicKey::CtrlAltM);
+    }
 
     #[test]
     fn partial_json_fills_defaults() {

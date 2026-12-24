@@ -8,6 +8,8 @@ pub enum Phase {
     Focus,
     ShortBreak,
     LongBreak,
+    /// A quick timer (5, 10 or 15 min): no session, round or break.
+    Timer,
 }
 
 impl Phase {
@@ -16,10 +18,11 @@ impl Phase {
             Phase::Focus => "Focus",
             Phase::ShortBreak => "Short break",
             Phase::LongBreak => "Long break",
+            Phase::Timer => "Timer",
         }
     }
     pub fn is_break(self) -> bool {
-        self != Phase::Focus
+        matches!(self, Phase::ShortBreak | Phase::LongBreak)
     }
 }
 
@@ -70,11 +73,15 @@ pub struct Pomodoro {
     pub run: RunState,
     /// Focus sessions completed in the current long-break cycle.
     pub cycle_done: u32,
+    /// The quick timer's length, minutes.
+    pub timer_min: u32,
+    /// The phase the quick timer took the place of: back to it afterwards.
+    before_timer: Phase,
 }
 
 impl Pomodoro {
     pub fn new(cfg: PomodoroConfig) -> Self {
-        Self { cfg, phase: Phase::Focus, run: RunState::Idle, cycle_done: 0 }
+        Self { cfg, phase: Phase::Focus, run: RunState::Idle, cycle_done: 0, timer_min: 0, before_timer: Phase::Focus }
     }
 
     pub fn phase_duration(&self, phase: Phase) -> f64 {
@@ -82,6 +89,7 @@ impl Pomodoro {
             Phase::Focus => self.cfg.focus_min,
             Phase::ShortBreak => self.cfg.short_break_min,
             Phase::LongBreak => self.cfg.long_break_min,
+            Phase::Timer => self.timer_min,
         };
         (min.max(1) as f64) * 60.0
     }
@@ -116,6 +124,17 @@ impl Pomodoro {
         };
     }
 
+    /// Start a plain countdown of `min` minutes, only while nothing runs.
+    pub fn start_timer(&mut self, now: f64, min: u32) {
+        if self.is_active() {
+            return;
+        }
+        self.before_timer = self.phase;
+        self.phase = Phase::Timer;
+        self.timer_min = min;
+        self.start(now);
+    }
+
     pub fn pause(&mut self, now: f64) {
         if let RunState::Running { ends_at } = self.run {
             self.run = RunState::Paused { remaining: (ends_at - now).max(0.0) };
@@ -131,8 +150,12 @@ impl Pomodoro {
     }
 
     /// Stop and return to the start of the current phase.
+    /// A quick timer is gone once stopped.
     pub fn reset(&mut self) {
         self.run = RunState::Idle;
+        if self.phase == Phase::Timer {
+            self.phase = self.before_timer;
+        }
     }
 
     /// Reset everything back to a fresh focus session.
@@ -162,12 +185,16 @@ impl Pomodoro {
                     Phase::ShortBreak
                 }
             }
-            Phase::ShortBreak | Phase::LongBreak => Phase::Focus,
+            Phase::ShortBreak | Phase::LongBreak | Phase::Timer => Phase::Focus,
         }
     }
 
     fn advance(&mut self, now: f64, completed: bool) -> PhaseEnded {
         let ended = self.phase;
+        if ended == Phase::Timer {
+            self.reset();
+            return PhaseEnded { ended, next: self.phase, auto_started: false };
+        }
         if ended == Phase::Focus && completed {
             self.cycle_done += 1;
         }
@@ -234,6 +261,32 @@ mod tests {
         assert_eq!((e.ended, e.auto_started), (Phase::Focus, false));
         assert!(!p.is_active());
         assert!(p.tick(8.0 * 3600.0 + 1.0).is_none());
+    }
+
+    #[test]
+    fn quick_timer_leaves_the_rounds_alone() {
+        let mut p = pomo();
+        p.cfg.auto_start_focus = true;
+        p.cycle_done = 1;
+        p.set_phase(Phase::ShortBreak);
+        p.start_timer(0.0, 10);
+        assert_eq!((p.phase, p.remaining(0.0)), (Phase::Timer, 600.0));
+        p.pause(100.0);
+        p.start(200.0);
+        assert!(p.tick(699.0).is_none());
+        let e = p.tick(700.0).unwrap();
+        assert_eq!((e.ended, e.auto_started), (Phase::Timer, false));
+        assert_eq!((p.phase, p.run, p.cycle_done), (Phase::ShortBreak, RunState::Idle, 1));
+        // Stopped early: the same. Slept through: it ends once.
+        p.start_timer(800.0, 5);
+        p.reset();
+        assert_eq!((p.phase, p.run, p.cycle_done), (Phase::ShortBreak, RunState::Idle, 1));
+        p.start_timer(900.0, 5);
+        assert!(p.tick(99999.0).is_some() && p.tick(100000.0).is_none());
+        // It doesn't replace a session under way.
+        p.start(0.0);
+        p.start_timer(1.0, 5);
+        assert_eq!(p.phase, Phase::ShortBreak);
     }
 
     #[test]

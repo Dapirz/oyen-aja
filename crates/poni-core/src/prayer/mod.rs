@@ -810,6 +810,24 @@ pub fn iqomahs_between(site: &Site, from: i64, to: i64, wait: &IqomahWait) -> Ve
         .collect()
 }
 
+/// Every Syuruq reminder in (`from`, `to`], oldest first, as (its time,
+/// sunrise), UTC seconds: at sunrise, where Subuh's time ends, and `before`
+/// minutes ahead of it (0 = none ahead). None while the reminder is off.
+pub fn syuruq_between(site: &Site, from: i64, to: i64, before: Option<u32>) -> Vec<(i64, i64)> {
+    let mut out = Vec::new();
+    let Some(before) = before else { return out };
+    if to <= from {
+        return out;
+    }
+    let ahead = i64::from(before) * 60;
+    for day in site.local_day(from) - 1..=site.local_day(to) + 1 {
+        let Some(t) = day_times(site, day) else { continue };
+        let early = (ahead > 0).then(|| t.terbit - ahead);
+        out.extend(early.into_iter().chain([t.terbit]).filter(|at| *at > from && *at <= to).map(|at| (at, t.terbit)));
+    }
+    out
+}
+
 /// What to do about a prayer time that passed at `at`, seen at `now`: on
 /// time (within 2 minutes) it rings; after a sleep or a restart (within 30
 /// minutes) it shows without a sound; later than that it is left alone.

@@ -22,6 +22,7 @@ pub mod lrclib;
 pub mod names;
 pub mod notifications;
 pub mod nowplaying;
+pub mod output;
 pub mod pomodoro;
 pub mod prayer;
 pub mod romanize;

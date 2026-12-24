@@ -9,22 +9,39 @@
 //! the worker; the worker re-binds to the new endpoint (Core Audio forbids
 //! (un)registering from inside its own callbacks) and reports its state.
 //!
+//! Each change of the default output also posts `AppEvent::Output`, with the
+//! device's name and what became of the one before.
+//!
 //! Idle cost: the worker sleeps in a blocking `recv`; nothing polls.
 
 use crate::events::{AppEvent, EventSink};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
-use windows::core::{implement, Result, PCWSTR};
+use std::time::{Duration, Instant};
+use windows::core::{implement, Result, GUID, PCWSTR};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl,
-    MMDeviceEnumerator, AUDCLNT_E_DEVICE_INVALIDATED, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE,
+    MMDeviceEnumerator, AUDCLNT_E_DEVICE_INVALIDATED, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE,
+    PKEY_AudioEndpoint_FormFactor,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
-use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
+
+/// The endpoint's short name ("Speakers"), its hardware's ("Realtek(R)
+/// Audio", "WH-1000XM4 Stereo") and what that hardware hangs on ("HDAUDIO",
+/// "USB", "BTHENUM"): DEVPKEY_Device_DeviceDesc, _DeviceInterface_FriendlyName
+/// and _Device_EnumeratorName, written out to spare the windows features
+/// that declare them.
+const PKEY_DESC: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 2 };
+const PKEY_DEVICE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x026e516e_b814_414b_83cd_856d6fef4822), pid: 2 };
+const PKEY_ENUMERATOR: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 24 };
+
+/// A device that became active this long ago or less is what brought the
+/// change of default that follows.
+const ARRIVED: Duration = Duration::from_secs(10);
 
 /// A volume key, taken over (`services::keys`), when the audio thread isn't
 /// there to take it (`AudioService::volume_key`): the device is looked up
@@ -38,6 +55,28 @@ pub fn volume_key(vk: u16) {
     })();
     if let Err(e) = r {
         crate::pwarn!("audio: the volume key didn't reach the device ({e})");
+    }
+}
+
+/// The mute shortcut when the audio thread isn't there to take it
+/// (`AudioService::toggle_mic`): the default microphone is looked up for this
+/// one press. Muted now, or None without one. UI thread.
+pub fn toggle_mic() -> Option<bool> {
+    let r = (|| -> Result<bool> {
+        let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+        let device = unsafe { devices.GetDefaultAudioEndpoint(eCapture, eConsole)? };
+        let v: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None)? };
+        flip_mute(&v)
+    })();
+    r.map_err(|e| crate::pwarn!("audio: the microphone wasn't muted or unmuted ({e})")).ok()
+}
+
+/// Mute `v` or unmute it; whether it is muted now.
+fn flip_mute(v: &IAudioEndpointVolume) -> Result<bool> {
+    unsafe {
+        let muted = !v.GetMute()?.as_bool();
+        v.SetMute(muted, std::ptr::null())?;
+        Ok(muted)
     }
 }
 
@@ -83,6 +122,12 @@ impl AudioService {
         }
     }
 
+    /// The mute shortcut: the audio thread flips the default microphone and
+    /// reports it (`AppEvent::MicToggled`). False when the thread is gone.
+    pub fn toggle_mic(&self) -> bool {
+        self.tx.send(Msg::ToggleMic).is_ok()
+    }
+
     pub fn start(sink: EventSink) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let (done_tx, done) = mpsc::channel();
@@ -120,6 +165,10 @@ enum Msg {
     MicChanged,
     /// A volume key (`AudioService::volume_key`).
     Key(u16),
+    /// An endpoint became active (plugged in, connected).
+    Arrived(String),
+    /// The mute shortcut (`AudioService::toggle_mic`).
+    ToggleMic,
     Shutdown,
 }
 
@@ -217,7 +266,13 @@ struct DeviceClient {
 }
 
 impl IMMNotificationClient_Impl for DeviceClient_Impl {
-    fn OnDeviceStateChanged(&self, _id: &PCWSTR, _state: DEVICE_STATE) -> Result<()> {
+    fn OnDeviceStateChanged(&self, id: &PCWSTR, state: DEVICE_STATE) -> Result<()> {
+        if state == DEVICE_STATE_ACTIVE && !id.is_null() {
+            // SAFETY: a NUL-terminated id, valid for this call.
+            if let Ok(id) = unsafe { id.to_string() } {
+                let _ = self.tx.send(Msg::Arrived(id));
+            }
+        }
         Ok(())
     }
 
@@ -321,11 +376,17 @@ fn worker(sink: EventSink, rx: Receiver<Msg>, client_tx: Sender<Msg>) {
     let gate = Arc::new(Gate { sink: sink.clone(), state: Mutex::new(GateState { generation: 0, last: None }) });
     // The first report doubles as the initial state, which the app shows silently.
     let mut binding = rebind(&enumerator, &gate, None);
+    // The default output as the app knows it, and what became active lately.
+    let mut output = Output::current(&enumerator);
+    sink.send(output.event(&Output::default(), true, false, true));
+    let mut arrived: Vec<(String, Instant)> = Vec::new();
 
     while let Ok(msg) = rx.recv() {
         match msg {
             Msg::Shutdown => break,
             Msg::Key(vk) => key(binding.as_ref(), vk),
+            Msg::Arrived(id) => note_arrived(&mut arrived, id),
+            Msg::ToggleMic => mic_key(mic.as_ref(), &sink),
             Msg::MicChanged => {
                 if let Some(b) = mic.take() {
                     b.unbind();
@@ -336,7 +397,7 @@ fn worker(sink: EventSink, rx: Receiver<Msg>, client_tx: Sender<Msg>) {
                 // One switch fires once per role; handle the burst once. A
                 // microphone change in the burst (a headset brings both)
                 // is kept, not dropped with the rest (audit B1).
-                let (mut shutdown, mut mic_too, mut keys) = (false, false, Vec::new());
+                let (mut shutdown, mut mic_too, mut keys, mut mic_keys) = (false, false, Vec::new(), 0);
                 while let Ok(m) = rx.try_recv() {
                     match m {
                         Msg::Shutdown => {
@@ -346,6 +407,8 @@ fn worker(sink: EventSink, rx: Receiver<Msg>, client_tx: Sender<Msg>) {
                         Msg::MicChanged => mic_too = true,
                         // Pressed meanwhile: for the new device, below.
                         Msg::Key(vk) => keys.push(vk),
+                        Msg::Arrived(id) => note_arrived(&mut arrived, id),
+                        Msg::ToggleMic => mic_keys += 1,
                         Msg::DefaultChanged => {}
                     }
                 }
@@ -353,6 +416,8 @@ fn worker(sink: EventSink, rx: Receiver<Msg>, client_tx: Sender<Msg>) {
                     break;
                 }
                 binding = rebind(&enumerator, &gate, binding);
+                // After the new device's volume: its pop-up takes that one's place.
+                output_changed(&enumerator, &sink, &mut output, &arrived);
                 if mic_too {
                     if let Some(b) = mic.take() {
                         b.unbind();
@@ -361,6 +426,9 @@ fn worker(sink: EventSink, rx: Receiver<Msg>, client_tx: Sender<Msg>) {
                 }
                 for vk in keys {
                     key(binding.as_ref(), vk);
+                }
+                for _ in 0..mic_keys {
+                    mic_key(mic.as_ref(), &sink);
                 }
             }
         }
@@ -380,6 +448,80 @@ fn worker(sink: EventSink, rx: Receiver<Msg>, client_tx: Sender<Msg>) {
     // `client`, `enumerator`, then `com` drop here, in that order.
 }
 
+/// The default output device, read while it is the default: once gone it
+/// may not answer any more.
+#[derive(Default)]
+struct Output {
+    device: Option<IMMDevice>,
+    id: String,
+    name: String,
+    headphones: bool,
+    bluetooth: bool,
+}
+
+impl Output {
+    fn current(enumerator: &IMMDeviceEnumerator) -> Self {
+        let Ok(device) = (unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }) else {
+            return Self::default();
+        };
+        let id = device_id(&device);
+        let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok();
+        let text = |store: &Option<IPropertyStore>, key: &PROPERTYKEY| {
+            store.as_ref().and_then(|s| unsafe { s.GetValue(key) }.ok()).map(|v| v.to_string()).unwrap_or_default()
+        };
+        let form = store
+            .as_ref()
+            .and_then(|s| unsafe { s.GetValue(&PKEY_AudioEndpoint_FormFactor) }.ok())
+            .and_then(|v| u32::try_from(&v).ok())
+            .unwrap_or(u32::MAX);
+        let on = text(&store, &PKEY_ENUMERATOR).to_ascii_uppercase();
+        let bluetooth = on.starts_with("BTH");
+        let name = poni_core::output::output_name(&text(&store, &PKEY_DESC), &text(&store, &PKEY_DEVICE), bluetooth || on == "USB");
+        let headphones = poni_core::output::is_headphones(form, bluetooth);
+        Self { device: Some(device), id, name, headphones, bluetooth }
+    }
+
+    /// The report that this output took `old`'s place.
+    fn event(&self, old: &Output, old_active: bool, by_bluetooth: bool, start: bool) -> AppEvent {
+        AppEvent::Output {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            headphones: self.headphones,
+            by_bluetooth,
+            old_headphones: old.headphones,
+            old_active,
+            start,
+        }
+    }
+}
+
+/// Report the default output if it is another one now.
+fn output_changed(enumerator: &IMMDeviceEnumerator, sink: &EventSink, output: &mut Output, arrived: &[(String, Instant)]) {
+    let now = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.ok();
+    if now.as_ref().map(device_id).unwrap_or_default() == output.id {
+        return;
+    }
+    let active = |o: &Output| o.device.as_ref().is_some_and(|d| unsafe { d.GetState() }.is_ok_and(|s| s == DEVICE_STATE_ACTIVE));
+    let mut old_active = active(output);
+    // Headphones that just went may still read as active for a moment when
+    // Windows says the default changed: looked at once more, so the song is
+    // paused then too.
+    if old_active && output.headphones {
+        std::thread::sleep(Duration::from_millis(250));
+        old_active = active(output);
+    }
+    let next = Output::current(enumerator);
+    let by_bluetooth = (output.bluetooth && !old_active)
+        || (next.bluetooth && arrived.iter().any(|(id, at)| *id == next.id && at.elapsed() < ARRIVED));
+    sink.send(next.event(output, old_active, by_bluetooth, false));
+    *output = next;
+}
+
+fn note_arrived(arrived: &mut Vec<(String, Instant)>, id: String) {
+    arrived.retain(|(known, at)| *known != id && at.elapsed() < ARRIVED);
+    arrived.push((id, Instant::now()));
+}
+
 /// A volume key on the bound default device; a device that went away
 /// (unplugged before Windows said so) is looked up afresh.
 fn key(binding: Option<&Binding>, vk: u16) {
@@ -387,6 +529,17 @@ fn key(binding: Option<&Binding>, vk: u16) {
         Some(Ok(())) => {}
         _ => volume_key(vk),
     }
+}
+
+/// The mute shortcut on the bound default microphone, which is watched
+/// whether its pop-up is on or not; one that went away (or appeared since) is
+/// looked up afresh.
+fn mic_key(binding: Option<&Binding>, sink: &EventSink) {
+    let muted = match binding.map(|b| flip_mute(&b.volume)) {
+        Some(Ok(m)) => Some(m),
+        _ => toggle_mic(),
+    };
+    sink.send(AppEvent::MicToggled(muted));
 }
 
 /// Bind to the current default endpoint (unless it is the one already bound)

@@ -101,13 +101,15 @@ pub fn content_key(m: &Mode) -> u32 {
 fn hud_tag(k: &HudKind) -> HudTag {
     match k {
         HudKind::Volume { .. } => HudTag::Volume,
+        // A name after a glyph, as the keyboard's language is.
+        HudKind::Output { .. } => HudTag::Language,
         HudKind::Charging { .. } => HudTag::Charging,
         HudKind::Bluetooth { .. } => HudTag::Bluetooth,
         HudKind::LowBattery { .. } => HudTag::LowBattery,
         HudKind::Lock { .. } => HudTag::Lock,
         HudKind::Language { .. } => HudTag::Language,
         HudKind::Brightness { .. } => HudTag::Brightness,
-        HudKind::Mic { .. } => HudTag::Lock,
+        HudKind::Mic { .. } | HudKind::NoMic => HudTag::Lock,
         HudKind::Camera { .. } => HudTag::Language,
     }
 }
@@ -846,6 +848,7 @@ fn phase_color(p: Phase) -> Color {
     match p {
         Phase::Focus => palette::ORANGE,
         Phase::ShortBreak | Phase::LongBreak => palette::GREEN,
+        Phase::Timer => palette::BLUE,
     }
 }
 
@@ -929,7 +932,7 @@ fn draw_activity(ui: &mut Ui, st: &mut AppState, a: Activity, body: Rect) {
             let glyph = Rect::from_center(c, 9.0, 9.0);
             if paused {
                 ui.c.icon(Icon::Pause, glyph, palette::TEXT_DIM);
-            } else if p.phase != Phase::Focus {
+            } else if p.phase.is_break() {
                 ui.c.icon(Icon::Coffee, glyph, col);
             }
             let text = fmt_countdown(p.remaining(st.now));
@@ -991,6 +994,10 @@ fn draw_hud(ui: &mut Ui, st: &mut AppState, body: Rect) {
             let value = if muted { "Muted".to_string() } else { format!("{}", (level * 100.0).round() as i32) };
             level_row(ui, st, body, icon, "Volume", if muted { 0.0 } else { level }, &value);
         }
+        HudKind::Output { name, headphones } => {
+            ui.c.icon(if headphones { Icon::Headphones } else { Icon::Volume }, icon_r, palette::TEXT);
+            ui.c.text(&name, Rect::new(body.x + 46.0, body.y, body.w - 46.0 - HUD_PAD, body.h), &label_st);
+        }
         HudKind::Camera { on, app } => {
             let color = if on { palette::GREEN } else { palette::TEXT_DIM };
             ui.c.icon(Icon::Camera, icon_r, color);
@@ -1011,6 +1018,11 @@ fn draw_hud(ui: &mut Ui, st: &mut AppState, body: Rect) {
             ui.c.text("Microphone", Rect::new(body.x + 46.0, body.y, 140.0, body.h), &label_st);
             let (word, wc) = if muted { ("Muted", palette::RED) } else { ("On", st.accent) };
             ui.c.text(word, Rect::new(body.right() - HUD_PAD - 56.0, body.y, 56.0, body.h), &label_st.color(wc).right());
+        }
+        HudKind::NoMic => {
+            ui.c.icon(Icon::Mic, icon_r, palette::TEXT_DIM);
+            ui.c.text("Microphone", Rect::new(body.x + 46.0, body.y, 140.0, body.h), &label_st);
+            ui.c.text("Not found", Rect::new(body.right() - HUD_PAD - 80.0, body.y, 80.0, body.h), &label_st.color(palette::TEXT_DIM).right());
         }
         HudKind::Lock { key, on } => {
             ui.c.icon(Icon::Keyboard, icon_r, palette::TEXT);

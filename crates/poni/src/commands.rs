@@ -5,6 +5,8 @@ use crate::pages::PageKind;
 #[derive(Clone, Debug, PartialEq)]
 pub enum MediaCmd {
     PlayPause,
+    /// Pause, never a toggle (the headphones went away).
+    Pause,
     Next,
     Prev,
     /// Seek to absolute position in seconds.
@@ -81,6 +83,11 @@ pub enum Command {
     PickLockApps,
     /// Settings > Island > Lock with: the menu of key combinations.
     PickLockKey,
+    /// Settings > Pop-ups > Mute shortcut: the menu of key combinations.
+    PickMicKey,
+    /// The Music page's cover: bring the playing app (its AppUserModelID) to
+    /// the front; the song's title picks among its windows.
+    OpenPlayer { app_id: String, title: String },
     /// Settings > Tabs: the Opens on menu.
     PickStartPage,
     /// Settings > About > Backup: write one, or put the newest one back.

@@ -28,7 +28,7 @@ use poni_core::frametime::{ambient_divisor, trace_line, worst_note, worst_window
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::prayer::{Due, PlaceList, Prayer, PrayerMoment};
 use poni_core::settings::{IdleStyle, PrayerSound, Settings, Theme};
-use poni_core::settings::{LockKey, MonitorChoice};
+use poni_core::settings::{LockKey, MicKey, MonitorChoice};
 use poni_core::store::{load_json, save_json_atomic, LoadOutcome, Store};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -124,6 +124,8 @@ const GLASS_COPY_MARGIN: f32 = 40.0;
 const HOTKEY_SCRIPT: i32 = 2;
 /// Ctrl+Alt+I: lock the island or unlock it (Settings > Island).
 const HOTKEY_LOCK: i32 = 3;
+/// Ctrl+Alt+M: mute the microphone or unmute it (Settings > Pop-ups).
+const HOTKEY_MIC: i32 = 4;
 /// Raises that follow a new foreground window, and their spacing.
 const RAISE_REPEATS: u8 = 4;
 const RAISE_INTERVAL_MS: u32 = 500;
@@ -161,6 +163,7 @@ pub enum Deferred {
 enum Picked {
     LockApp(poni_core::settings::LockApp),
     LockKey(LockKey),
+    MicKey(MicKey),
     /// None: the last open tab.
     StartPage(Option<PageKind>),
 }
@@ -170,6 +173,7 @@ enum Picked {
 pub enum Pick {
     LockApps,
     LockKey,
+    MicKey,
     StartPage,
 }
 
@@ -619,6 +623,9 @@ pub struct App {
     /// Registering it failed (taken by another app) and was logged; the
     /// next failure of a retry stays quiet.
     lock_hotkey_failed: bool,
+    /// The same two for the mute shortcut.
+    mic_hotkey: Option<MicKey>,
+    mic_hotkey_failed: bool,
     /// Who uses the microphone, watched while the privacy dot is on.
     mic_watch: Option<services::camera::Camera>,
     /// Looks left for a language switch after its keys.
@@ -898,6 +905,8 @@ impl App {
             unlock_left: None,
             lock_hotkey: None,
             lock_hotkey_failed: false,
+            mic_hotkey: None,
+            mic_hotkey_failed: false,
             language_looks: 0,
             osd_looks: 0,
             rested: false,
@@ -921,6 +930,7 @@ impl App {
             services::power::register_brightness(self.helper);
             self.sync_keys();
             self.sync_lock_hotkey();
+            self.sync_mic_hotkey();
             self.sync_front_reports();
             // Pop-ups an earlier copy hid and couldn't put back (it ended
             // without quitting) come back now when Notifications won't run
@@ -1032,6 +1042,11 @@ impl App {
         if self.lock_hotkey.take().is_some() {
             unsafe {
                 let _ = UnregisterHotKey(self.helper, HOTKEY_LOCK);
+            }
+        }
+        if self.mic_hotkey.take().is_some() {
+            unsafe {
+                let _ = UnregisterHotKey(self.helper, HOTKEY_MIC);
             }
         }
         self.glass.stop(self.hwnd, &mut self.gfx);
@@ -1803,6 +1818,11 @@ impl App {
                 self.toggle_lock();
                 Some(LRESULT(0))
             }
+            WM_HOTKEY if wp.0 == HOTKEY_MIC as usize => {
+                self.st.now = clock::mono();
+                self.toggle_mic();
+                Some(LRESULT(0))
+            }
             WM_HOTKEY if wp.0 == HOTKEY_SCRIPT as usize => {
                 self.st.now = clock::mono();
                 pages::script::toggle(&mut self.st);
@@ -1852,6 +1872,7 @@ impl App {
     /// bring it forward, on that section when one is given.
     fn open_settings_window(&mut self, section: Option<Section>, deferred: &mut Vec<Deferred>) {
         self.retry_lock_hotkey();
+        self.retry_mic_hotkey();
         match self.settings_win.as_mut() {
             Some(w) => {
                 if let Some(s) = section {
@@ -2489,6 +2510,9 @@ impl App {
         if (before.lock_shortcut, before.lock_key) != (self.st.settings.lock_shortcut, self.st.settings.lock_key) && self.selftest.is_none() {
             self.sync_lock_hotkey();
         }
+        if (before.mic_shortcut, before.mic_key) != (self.st.settings.mic_shortcut, self.st.settings.mic_key) && self.selftest.is_none() {
+            self.sync_mic_hotkey();
+        }
         // The island's own lock: a full-screen app in front, or a picked app.
         if (before.auto_lock_fullscreen, &before.auto_lock_apps) != (self.st.settings.auto_lock_fullscreen, &self.st.settings.auto_lock_apps) {
             // Locked or not under the settings from before the change.
@@ -2617,6 +2641,7 @@ impl App {
                     self.request_frame();
                 }
             }
+            AppEvent::MicToggled(muted) => self.mic_toggled(muted),
             AppEvent::ScreenIcon(key, img) => {
                 self.st.screen_icons.insert(key, img);
                 self.request_frame();
@@ -2823,6 +2848,27 @@ impl App {
                     self.sync_fullscreen_hud();
                 }
             }
+            AppEvent::Output { id, name, headphones, by_bluetooth, old_headphones, old_active, start } => {
+                self.st.output_id = id;
+                if !start {
+                    let playing = self.st.media.as_ref().is_some_and(|m| m.is_playing());
+                    if poni_core::output::unplug_pauses(self.st.settings.pause_on_unplug, old_headphones, old_active, playing) {
+                        pinfo!("audio: the headphones went away; pausing");
+                        // Now, not at the next frame: the speakers are sounding.
+                        if let Some(svc) = self.services.as_ref() {
+                            svc.media_cmd(MediaCmd::Pause, self.st.media.as_ref().map(|m| m.app_id.clone()));
+                        }
+                    }
+                    // One pop-up for one headset: the Bluetooth one, which
+                    // comes a few seconds later or is up already.
+                    let bluetooth_up = self.st.hud.as_ref().is_some_and(|h| matches!(h.kind, HudKind::Bluetooth { .. }) && h.until > self.st.now);
+                    let bluetooth_says = self.st.settings.hud_bluetooth && (by_bluetooth || bluetooth_up);
+                    if self.st.settings.hud_output && !name.is_empty() && !bluetooth_says {
+                        self.st.show_hud(HudKind::Output { name, headphones }, 2.0);
+                        self.sync_fullscreen_hud();
+                    }
+                }
+            }
             AppEvent::Power(p) => {
                 let old = self.st.power;
                 self.st.power = p;
@@ -2991,6 +3037,7 @@ impl App {
                 let _ = KillTimer(self.hwnd, TIMER_REST);
             }
             self.retry_lock_hotkey();
+            self.retry_mic_hotkey();
             self.st.ui.ping_graph = false;
             self.cancel_hover();
             if self.st.page == PageKind::Notifications {
@@ -3256,6 +3303,89 @@ impl App {
         }
     }
 
+    /// The mute combination is Hihu's while Settings > Pop-ups says so.
+    fn sync_mic_hotkey(&mut self) {
+        let want = self.st.settings.mic_shortcut.then_some(self.st.settings.mic_key);
+        if want.is_none() {
+            self.mic_hotkey_failed = false;
+        }
+        if want == self.mic_hotkey {
+            return;
+        }
+        unsafe {
+            if self.mic_hotkey.take().is_some() {
+                let _ = UnregisterHotKey(self.helper, HOTKEY_MIC);
+            }
+            if let Some(k) = want {
+                let mut mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+                if k.shift() {
+                    mods |= MOD_SHIFT;
+                }
+                match RegisterHotKey(self.helper, HOTKEY_MIC, mods, k.vk()) {
+                    Ok(()) => {
+                        self.mic_hotkey = Some(k);
+                        if std::mem::take(&mut self.mic_hotkey_failed) {
+                            pinfo!("mic: {} is Hihu's now", k.label());
+                        }
+                    }
+                    Err(e) => {
+                        if !std::mem::replace(&mut self.mic_hotkey_failed, true) {
+                            pwarn!("mic: {} is taken by another app ({e})", k.label());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// As [`Self::retry_lock_hotkey`].
+    fn retry_mic_hotkey(&mut self) {
+        if self.st.settings.mic_shortcut && self.mic_hotkey.is_none() && self.selftest.is_none() {
+            self.sync_mic_hotkey();
+        }
+    }
+
+    /// The mute shortcut was pressed: the audio thread does it and answers
+    /// with `AppEvent::MicToggled`; without that thread it is done here.
+    fn toggle_mic(&mut self) {
+        if !self.services.as_ref().is_some_and(|s| s.toggle_mic()) {
+            let muted = services::audio::toggle_mic();
+            self.mic_toggled(muted);
+        }
+    }
+
+    /// What the mute shortcut did, shown even with the microphone pop-up off:
+    /// someone who pressed it has to know. The watcher reports the same change
+    /// too; its pop-up is this one, so there is never a second.
+    fn mic_toggled(&mut self, muted: Option<bool>) {
+        let kind = match muted {
+            Some(muted) => {
+                self.mic_muted = Some(muted);
+                HudKind::Mic { muted }
+            }
+            None => HudKind::NoMic,
+        };
+        self.st.show_hud(kind, 1.6);
+        self.sync_fullscreen_hud();
+        self.request_frame();
+    }
+
+    /// The Music page's cover was clicked: the playing app comes to the front
+    /// and the island closes. An app with no window (in the tray) is started
+    /// the way Start would, only when the Apps folder knows its id; else
+    /// nothing happens.
+    fn open_player(&mut self, app_id: &str, title: &str) {
+        if let Some(w) = crate::player::window(app_id, title) {
+            crate::player::bring_up(w);
+        } else if shell::app_known(app_id) {
+            shell::open_notification(app_id, 0);
+        } else {
+            pinfo!("media: no window to open for {app_id}");
+            return;
+        }
+        self.collapse();
+    }
+
     /// Lock the island or unlock it. Locked, it closes, doesn't open on the
     /// pointer, and its hit mask is empty, so every click goes to what's
     /// under it; a pop-up says which, over a full-screen app too.
@@ -3439,6 +3569,11 @@ impl App {
                 LockKey::ALL.iter().map(|k| Picked::LockKey(*k)).collect(),
                 LockKey::ALL.iter().map(|k| (k.label().to_string(), *k == s.lock_key)).collect(),
             ),
+            // Settings > Pop-ups > Mute shortcut, the same way.
+            Pick::MicKey => (
+                MicKey::ALL.iter().map(|k| Picked::MicKey(*k)).collect(),
+                MicKey::ALL.iter().map(|k| (k.label().to_string(), *k == s.mic_key)).collect(),
+            ),
             // Settings > Tabs > Opens on: the last open tab, or one of the tabs.
             Pick::StartPage => {
                 let pages = crate::settings_window::start_pages(&self.st);
@@ -3469,6 +3604,7 @@ impl App {
                     pinfo!("lock: {} app(s) lock the island", list.len());
                 }
                 Picked::LockKey(k) => s.lock_key = k,
+                Picked::MicKey(k) => s.mic_key = k,
                 Picked::StartPage(Some(p)) => {
                     s.remember_page = false;
                     s.start_page = p.key().to_string();
@@ -5153,6 +5289,36 @@ impl App {
                 Due::Skip => {}
             }
         }
+        // Sunrise and the minutes before it: whole minutes too, so the minute
+        // timer is the only wake they need.
+        for (at, sunrise) in poni_core::prayer::syuruq_between(&site, from, now, self.st.settings.prayer.syuruq_before()) {
+            match poni_core::prayer::due(at, now) {
+                Due::Ring => self.syuruq_moment(at, sunrise, true),
+                Due::Quiet => self.syuruq_moment(at, sunrise, false),
+                Due::Skip => {}
+            }
+        }
+    }
+
+    /// Syuruq's reminder: Subuh ends soon (`at` before `sunrise`) or now. The
+    /// soft chime only, never the adzan; quiet as an iqomah is.
+    fn syuruq_moment(&mut self, at: i64, sunrise: i64, ring: bool) {
+        let Some(site) = self.st.prayer_site() else { return };
+        // Seen late, the minutes are those really left; none once the sun is up.
+        let left = poni_core::prayer::minutes_until(self.st.prayer_now(), sunrise);
+        if at < sunrise && left <= 0 {
+            return;
+        }
+        let place = self.st.prayer.place.as_ref().map_or(String::new(), |p| p.label.clone());
+        let quiet = !ring || self.fullscreen_hidden || self.st.settings.prayer.sound == PrayerSound::Silent;
+        if !quiet {
+            self.st.cmd(Command::Play(crate::commands::Sound::Chime));
+        }
+        let time = format!("{} \u{b7} {place}", site.hhmm(sunrise));
+        let (title, subtitle) = if at < sunrise { (format!("Subuh ends in {left} min"), format!("Syuruq {time}")) } else { ("Syuruq".to_string(), time) };
+        self.st.notify(Icon::Sun, self.st.accent, title, subtitle, PRAYER_NOTICE_S, Some(NoticeAction::OpenPage(PageKind::Prayer)));
+        self.st.ui.glow_until = self.st.now + activities::GLOW_S;
+        pinfo!("prayer: syuruq {}{}", site.hhmm(sunrise), if quiet { ", quietly" } else { "" });
     }
 
     /// An iqomah's time came (its countdown ended): the island says so with
@@ -5375,6 +5541,8 @@ impl App {
                 Command::PickLockApps => deferred.push(Deferred::Pick(Pick::LockApps)),
                 Command::PickLockKey => deferred.push(Deferred::Pick(Pick::LockKey)),
                 Command::PickStartPage => deferred.push(Deferred::Pick(Pick::StartPage)),
+                Command::PickMicKey => deferred.push(Deferred::Pick(Pick::MicKey)),
+                Command::OpenPlayer { app_id, title } => self.open_player(&app_id, &title),
                 Command::BackupExport => self.backup_export(),
                 Command::BackupImport => self.backup_import(),
                 Command::OpenApp(app, id) => {

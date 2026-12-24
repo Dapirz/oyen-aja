@@ -369,11 +369,15 @@ enum Scene {
     VolumeHud,
     ChargingHud,
     BluetoothHud,
+    /// Windows switched the sound to headphones.
+    OutputHud,
     Page(PageKind),
     /// The shelf while files are dragged over the island.
     ShelfDrop,
     /// An empty shelf: the drop zone.
     ShelfEmpty,
+    /// The Focus page with nothing running: the quick timers' row.
+    FocusIdle,
     /// Click the first header tab on the Today page; expect the Music page.
     TabClick,
     /// Click the gear in the header on the page before; expect Settings.
@@ -562,7 +566,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 74] = [
+const SCENES: [Scene; 76] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -664,6 +668,8 @@ const SCENES: [Scene; 74] = [
     Scene::CapsTimer,
     Scene::BrowserMusic,
     Scene::PrayerLong,
+    Scene::OutputHud,
+    Scene::FocusIdle,
 ];
 
 impl Scene {
@@ -677,6 +683,8 @@ impl Scene {
             Scene::VolumeHud => "volume-hud".into(),
             Scene::ChargingHud => "charging-hud".into(),
             Scene::BluetoothHud => "bluetooth-hud".into(),
+            Scene::OutputHud => "output-hud".into(),
+            Scene::FocusIdle => "page-focus-idle".into(),
             Scene::Page(p) => format!("page-{}", p.key()),
             Scene::ShelfDrop => "page-shelf-drop".into(),
             Scene::ShelfEmpty => "page-shelf-empty".into(),
@@ -744,6 +752,7 @@ impl Scene {
         match self {
             Scene::Page(p) => Some(p),
             Scene::ShelfDrop | Scene::ShelfEmpty => Some(PageKind::Shelf),
+            Scene::FocusIdle => Some(PageKind::Focus),
             Scene::TabClick => Some(PageKind::ALL[0]),
             Scene::GearClick
             | Scene::SettingsStayOnTop
@@ -2161,7 +2170,9 @@ impl SelfTest {
 
         st.pomodoro.phase = PomoPhase::Focus;
         st.pomodoro.cycle_done = 1;
-        st.pomodoro.run = if scene.timer_running() { RunState::Running { ends_at: now + TIMER_LEFT_S } } else { RunState::Idle };
+        // With an output known, the lyrics offer its timing on hover.
+        st.output_id = if scene == Scene::LyricsOther { "selftest".into() } else { String::new() };
+        st.pomodoro.run = if scene.timer_running() && scene != Scene::FocusIdle { RunState::Running { ends_at: now + TIMER_LEFT_S } } else { RunState::Idle };
 
         let until = now + 30.0;
         st.hud = match scene {
@@ -2170,6 +2181,7 @@ impl SelfTest {
             Scene::BluetoothHud => {
                 Some(Hud { kind: HudKind::Bluetooth { name: "Sound Buds".into(), connected: true, battery: Some(80), audio: true }, until })
             }
+            Scene::OutputHud => Some(Hud { kind: HudKind::Output { name: "WH-1000XM4".into(), headphones: true }, until }),
             Scene::LowBatteryHud => Some(Hud { kind: HudKind::LowBattery { percent: LOW_BATTERY }, until }),
             Scene::CapsTimer => Some(Hud { kind: HudKind::Lock { key: "Caps Lock", on: true }, until }),
             _ => None,

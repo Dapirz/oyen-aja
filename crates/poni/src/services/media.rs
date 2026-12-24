@@ -974,6 +974,7 @@ impl Worker {
         }
         let result = match &cmd {
             MediaCmd::PlayPause => toggle_play_pause(&session),
+            MediaCmd::Pause => run_bool(session.TryPauseAsync()),
             MediaCmd::Next => run_bool(session.TrySkipNextAsync()),
             MediaCmd::Prev if apple => self.apple_back(&session),
             MediaCmd::Prev => run_bool(session.TrySkipPreviousAsync()),

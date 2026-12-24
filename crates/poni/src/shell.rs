@@ -113,6 +113,17 @@ pub fn open_notification(app_id: &str, id: u32) {
     });
 }
 
+/// Whether the Apps folder has an app with this AppUserModelID, so there is
+/// something [`open_notification`] can start. Looked up once, on a click.
+pub fn app_known(app_id: &str) -> bool {
+    if !app_id_ok(app_id) {
+        return false;
+    }
+    let path = HSTRING::from(format!("shell:AppsFolder\\{app_id}"));
+    let item: windows::core::Result<IShellItem> = unsafe { SHCreateItemFromParsingName(&path, None) };
+    item.is_ok()
+}
+
 /// An AppUserModelID as Windows hands one over: a packaged app's
 /// "Family_hash!App", a desktop app's dotted name, or a path under a known
 /// folder ("{GUID}\\Folder\\app.exe"). Letters, digits, spaces and

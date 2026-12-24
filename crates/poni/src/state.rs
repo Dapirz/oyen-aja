@@ -177,6 +177,8 @@ pub struct PowerState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HudKind {
     Volume { level: f32, muted: bool },
+    /// Windows switched the sound to another output, by its name.
+    Output { name: String, headphones: bool },
     Charging { percent: u8, plugged: bool },
     Bluetooth { name: String, connected: bool, battery: Option<u8>, audio: bool },
     LowBattery { percent: u8 },
@@ -188,6 +190,8 @@ pub enum HudKind {
     Brightness { percent: u8 },
     /// The microphone muted (true) or back on.
     Mic { muted: bool },
+    /// The mute shortcut found no microphone to mute.
+    NoMic,
     /// The camera came on for an app, or went off.
     Camera { on: bool, app: String },
 }
@@ -473,6 +477,8 @@ pub struct AppState {
     pub lyrics: LyricsState,
     pub pomodoro: Pomodoro,
     pub volume: VolumeState,
+    /// Windows' id of the default audio output ("": none, or not known).
+    pub output_id: String,
     pub power: PowerState,
     pub hud: Option<Hud>,
     pub notice: Option<Notice>,
@@ -578,6 +584,7 @@ impl AppState {
             lyrics: LyricsState::default(),
             pomodoro,
             volume: VolumeState::default(),
+            output_id: String::new(),
             power: PowerState::default(),
             hud: None,
             notice: None,
@@ -917,6 +924,12 @@ impl AppState {
 
     pub fn day_start_unix(&self) -> i64 {
         crate::clock::day_start_unix(&self.local, self.unix)
+    }
+
+    /// How far lyrics are shifted now (positive: earlier): Settings' timing
+    /// plus what the current audio output has of its own.
+    pub fn lyrics_offset_ms(&self) -> i32 {
+        self.settings.lyrics_offset_ms + self.settings.device_offset_ms(&self.output_id)
     }
 
     /// Accent for media UI: art colour when available, else the system accent.

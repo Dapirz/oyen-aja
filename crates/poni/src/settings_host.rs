@@ -243,7 +243,7 @@ impl SettingsWindow {
 /// The island never takes the foreground (it doesn't activate), so Windows
 /// refuses a plain SetForegroundWindow from this process; joining the
 /// foreground window's input for the call is the usual way past that.
-unsafe fn take_keyboard(hwnd: HWND) {
+pub(crate) unsafe fn take_keyboard(hwnd: HWND) {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     if SetForegroundWindow(hwnd).as_bool() {

@@ -31,7 +31,9 @@ const CHIP_H: f32 = PILL_SMALL;
 const BUTTON_H: f32 = PILL_REGULAR;
 const STATS_H: f32 = 16.0;
 /// Vertical gap between the rows of the controls column.
-const ROW_GAP: f32 = 14.0;
+const ROW_GAP: f32 = 10.0;
+/// The quick timers' lengths, minutes, on the column's last row (idle only).
+const QUICK_MIN: [u32; 3] = [5, 10, 15];
 /// The primary capsule never gets narrower than this (it doesn't resize between Start/Pause/Resume).
 const TOGGLE_MIN_W: f32 = 112.0;
 /// Segmented control: selection inset inside the track, label padding, name→minutes gap.
@@ -51,6 +53,7 @@ pub fn phase_color(p: Phase) -> Color {
     match p {
         Phase::Focus => palette::ORANGE,
         Phase::ShortBreak | Phase::LongBreak => palette::GREEN,
+        Phase::Timer => palette::BLUE,
     }
 }
 
@@ -200,7 +203,8 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     // ---- Controls column, centred on the ring.
     let x0 = rc.x + RING_R + RING_W / 2.0 + COLUMN_GAP;
     let col_w = (area.right() - x0).max(0.0);
-    let col_h = CHIP_H + ROW_GAP + BUTTON_H + ROW_GAP + STATS_H;
+    // The quick row's place is kept while something runs, so nothing moves.
+    let col_h = CHIP_H + ROW_GAP + BUTTON_H + ROW_GAP + STATS_H + ROW_GAP + CHIP_H;
     let chips_y = (rc.y - col_h / 2.0).round();
     let buttons_y = chips_y + CHIP_H + ROW_GAP;
     let stats_y = buttons_y + BUTTON_H + ROW_GAP;
@@ -225,6 +229,9 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     };
     // The primary keeps one width for all three labels; squeeze everything on narrow islands.
     let mut toggle_w = ["Start", "Pause", "Resume"].iter().map(|l| ui.pill_width(l, true, false)).fold(TOGGLE_MIN_W, f32::max);
+    // A quick timer is stopped, not rewound, and has nothing to skip to.
+    let timer = phase == Phase::Timer;
+    let (reset_label, reset_icon) = if timer { ("Stop", Icon::Stop) } else { ("Reset", Icon::Reset) };
     let mut reset_w = ui.pill_width("Reset", true, false);
     let mut skip_w = ui.pill_width("Skip", true, false);
     let need = toggle_w + reset_w + skip_w + 2.0 * PILL_GAP;
@@ -240,19 +247,34 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     }
     let reset_r = Rect::new(toggle_r.right() + PILL_GAP, buttons_y, reset_w, BUTTON_H);
     if active {
-        if ui.pill(wid("focus.reset"), reset_r, "Reset", Some(Icon::Reset), PillStyle::Neutral).clicked {
+        if ui.pill(wid("focus.reset"), reset_r, reset_label, Some(reset_icon), PillStyle::Neutral).clicked {
             st.pomodoro.reset();
         }
     } else {
         disabled_pill(ui, reset_r, "Reset", Icon::Reset);
     }
     let skip_r = Rect::new(reset_r.right() + PILL_GAP, buttons_y, skip_w, BUTTON_H);
-    if ui.pill(wid("focus.skip"), skip_r, "Skip", Some(Icon::Next), PillStyle::Neutral).clicked {
+    if timer {
+        disabled_pill(ui, skip_r, "Skip", Icon::Next);
+    } else if ui.pill(wid("focus.skip"), skip_r, "Skip", Some(Icon::Next), PillStyle::Neutral).clicked {
         // A skipped phase is not a completed session, so no stats or notice.
         let _ = st.pomodoro.skip(now);
     }
 
     draw_stats(ui, st, Rect::new(x0, stats_y, col_w, STATS_H));
+
+    if !active {
+        let mut x = x0;
+        for (i, min) in QUICK_MIN.into_iter().enumerate() {
+            let label = format!("{min} min");
+            let w = ui.pill_width(&label, false, true);
+            let r = Rect::new(x, stats_y + STATS_H + ROW_GAP, w, CHIP_H);
+            if ui.pill(wid_n("focus.quick", i as u64), r, &label, None, PillStyle::Neutral).clicked {
+                st.pomodoro.start_timer(now, min);
+            }
+            x += w + PILL_GAP;
+        }
+    }
 }
 
 /// Wall-clock time when the running phase ends ("13:20" / "1:20 PM"). The
@@ -398,6 +420,12 @@ fn sessions_text(n: u32) -> String {
 
 /// Called by the app when a Pomodoro phase finishes on its own.
 pub fn on_phase_ended(st: &mut AppState, e: PhaseEnded) {
+    if e.ended == Phase::Timer {
+        let subtitle = format!("{} min", st.pomodoro.timer_min);
+        st.notify(Icon::Timer, phase_color(e.ended), "Timer done".to_string(), subtitle, 6.0, Some(NoticeAction::OpenPage(super::PageKind::Focus)));
+        st.chime();
+        return;
+    }
     let key = st.day_key();
     if e.ended == Phase::Focus {
         let n = st.store.focus_sessions.entry(key.clone()).or_insert(0);
@@ -409,7 +437,8 @@ pub fn on_phase_ended(st: &mut AppState, e: PhaseEnded) {
     let today = st.store.focus_sessions.get(&key).copied().unwrap_or(0);
     let minutes = (st.pomodoro.phase_duration(e.next) / 60.0).round() as u32;
     let (icon, color, title, subtitle) = match e.next {
-        Phase::Focus => (
+        // `next` is never the quick timer after a focus or a break.
+        Phase::Focus | Phase::Timer => (
             Icon::Timer,
             palette::ORANGE,
             "Break's over".to_string(),

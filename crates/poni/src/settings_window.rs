@@ -286,6 +286,8 @@ pub enum Key {
     /// Minutes to iqomah after a prayer, by its place in `Prayer::ALL`.
     Iqomah(u8),
     IqomahFriday,
+    Syuruq,
+    SyuruqBefore,
     Autostart,
     Sounds,
     ShowInCapture,
@@ -323,6 +325,7 @@ pub enum Key {
     CoverTint,
     MusicClock,
     PausedLinger,
+    PauseOnUnplug,
     SongTitle,
     LyricsSize,
     LyricsBold,
@@ -330,6 +333,7 @@ pub enum Key {
     HudVolume,
     HudPower,
     HudBluetooth,
+    HudOutput,
     HudVolumeKeys,
     HudLocks,
     HudLanguage,
@@ -338,6 +342,8 @@ pub enum Key {
     HudCamera,
     LockShortcut,
     LockKey,
+    MicShortcut,
+    MicKey,
     AutoLockFullscreen,
     AutoLockApps,
     PrivacyDot,
@@ -446,6 +452,7 @@ const PAUSED_LINGER: [(Option<u32>, &str); 5] = [(Some(0), "At once"), (Some(5),
 /// The sung line's size (DIPs): the footnote, body and headline sizes.
 const LYRICS_SIZE: [(u32, &str); 3] = [(12, "Small"), (13, "Normal"), (15, "Large")];
 const MUSIC_FPS: [(u32, &str); 3] = [(30, "30 fps"), (60, "60 fps"), (0, "Display rate")];
+const SYURUQ_BEFORE: [(u32, &str); 4] = [(0, "Off"), (5, "5 min"), (10, "10 min"), (15, "15 min")];
 const SOUNDS: [(PrayerSound, &str); 3] = [(PrayerSound::Adzan, "Adzan"), (PrayerSound::Tone, "Tone"), (PrayerSound::Silent, "Silent")];
 /// Whose times and Hijri dates (the Prayer page's place picker has the same).
 const FOLLOWS: [(PrayerFollow, &str); 2] = [(PrayerFollow::Kemenag, "Kemenag"), (PrayerFollow::Muhammadiyah, "Muhammadiyah (KHGT)")];
@@ -505,7 +512,7 @@ fn position_text(x: Option<f32>) -> String {
     }
 }
 
-fn offset_text(ms: i32) -> String {
+pub(crate) fn offset_text(ms: i32) -> String {
     match ms {
         0 => "On time".into(),
         _ => format!("{}{:.1} s", if ms > 0 { "−" } else { "+" }, ms.unsigned_abs() as f32 / 1000.0),
@@ -604,6 +611,10 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     item(Key::MusicFps, "Frame rate", Some("While music plays; lower uses less CPU"), Ctl::Choice(names(&MUSIC_FPS), chosen(&MUSIC_FPS, s.music_fps))),
                 ],
             ),
+            Block::Group(
+                Some("Headphones"),
+                vec![switch(Key::PauseOnUnplug, "Pause when headphones disconnect", Some("So the song doesn't carry on through the speakers"), s.pause_on_unplug)],
+            ),
         ],
         Section::Popups => vec![Block::Group(
             Some("The island shows a pop-up for"),
@@ -611,12 +622,17 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 switch(Key::HudVolume, "Volume", Some("When you change the volume or mute"), s.hud_volume),
                 switch(Key::HudPower, "Charger and battery", Some("When you plug in, unplug or run low"), s.hud_power),
                 switch(Key::HudBluetooth, "Bluetooth", Some("When headphones and other devices connect"), s.hud_bluetooth),
+                switch(Key::HudOutput, "Audio output", Some("The speakers or headphones Windows switches to"), s.hud_output),
                 switch(Key::HudLocks, "Caps Lock, Num Lock and Scroll Lock", Some("On or Off for a moment when you press one"), s.hud_locks),
                 switch(Key::HudLanguage, "Keyboard language", Some("The new language when you switch (Windows + Space)"), s.hud_language),
                 switch(Key::HudBrightness, "Brightness", Some("When the screen's brightness changes"), s.hud_brightness),
                 switch(Key::HudCamera, "Camera on and off", Some("When an app turns the camera on, and when it goes off"), s.hud_camera),
                 switch(Key::HudMic, "Microphone on and off", Some("When the microphone is muted or back on (a mic key, an app)"), s.hud_mic),
-            ],
+            ]
+            .into_iter()
+            .chain([switch(Key::MicShortcut, &format!("Mute the microphone with {}", s.mic_key.label()), Some("Mutes it for every app, or unmutes it; works in games too"), s.mic_shortcut)])
+            .chain(s.mic_shortcut.then(|| item(Key::MicKey, "Mute shortcut", Some("Other apps don't get this combination while it's on"), Ctl::Menu(s.mic_key.label().to_string()))))
+            .collect(),
         ),
         Block::Group(
             Some("While it's closed"),
@@ -728,6 +744,10 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 PrayerFollow::Kemenag => "Kemenag's times, the government's Hijri dates",
                 PrayerFollow::Muhammadiyah => "Majelis Tarjih's times, the KHGT calendar",
             };
+            let mut syuruq = vec![switch(Key::Syuruq, "Syuruq", Some("Says when Subuh ends, at sunrise"), p.syuruq)];
+            if p.syuruq {
+                syuruq.push(item(Key::SyuruqBefore, "Also before it", Some("A notice ahead of sunrise"), Ctl::Choice(names(&SYURUQ_BEFORE), chosen(&SYURUQ_BEFORE, p.syuruq_before_min))));
+            }
             vec![
                 Block::Group(
                     Some("Times and Hijri dates"),
@@ -741,6 +761,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                         item(Key::PrayerCountdown, "Countdown before each prayer", Some("On the closed island"), Ctl::Stepper(countdown)),
                     ],
                 ),
+                Block::Group(Some("Sunrise"), syuruq),
                 Block::Group(
                     Some("Iqomah countdown after the adzan"),
                     poni_core::prayer::Prayer::ALL
@@ -857,6 +878,10 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             st.cmd(Command::PickLockKey);
             return;
         }
+        Key::MicKey => {
+            st.cmd(Command::PickMicKey);
+            return;
+        }
         Key::SmokeOpacity => match act {
             Act::Pick(i) if i < SMOKE_OPACITY.len() => s.smoke_opacity_pct = SMOKE_OPACITY[i].0,
             _ => return,
@@ -885,6 +910,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             Act::Pick(i) if i < SONG_TITLE.len() => s.song_title_stays = SONG_TITLE[i].0,
             _ => return,
         },
+        Key::PauseOnUnplug => s.pause_on_unplug = !s.pause_on_unplug,
         Key::PausedLinger => match act {
             Act::Pick(i) if i < PAUSED_LINGER.len() => s.paused_linger_s = PAUSED_LINGER[i].0,
             _ => return,
@@ -932,11 +958,13 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::HudVolume => s.hud_volume = !s.hud_volume,
         Key::HudPower => s.hud_power = !s.hud_power,
         Key::HudBluetooth => s.hud_bluetooth = !s.hud_bluetooth,
+        Key::HudOutput => s.hud_output = !s.hud_output,
         Key::HudVolumeKeys => s.hud_volume_keys = !s.hud_volume_keys,
         Key::HudLocks => s.hud_locks = !s.hud_locks,
         Key::HudLanguage => s.hud_language = !s.hud_language,
         Key::HudBrightness => s.hud_brightness = !s.hud_brightness,
         Key::HudMic => s.hud_mic = !s.hud_mic,
+        Key::MicShortcut => s.mic_shortcut = !s.mic_shortcut,
         Key::HudCamera => s.hud_camera = !s.hud_camera,
         Key::PrivacyDot => s.privacy_dot = !s.privacy_dot,
         Key::OpenOn => match act {
@@ -985,6 +1013,11 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             }
         }
         Key::IqomahFriday => s.prayer.iqomah_friday = !s.prayer.iqomah_friday,
+        Key::Syuruq => s.prayer.syuruq = !s.prayer.syuruq,
+        Key::SyuruqBefore => match act {
+            Act::Pick(i) if i < SYURUQ_BEFORE.len() => s.prayer.syuruq_before_min = SYURUQ_BEFORE[i].0,
+            _ => return,
+        },
         Key::PrayerPause => s.prayer.pause_music = !s.prayer.pause_music,
         Key::PrayerFollow => s.prayer.follow_location = !s.prayer.follow_location,
         Key::PrayerCalendar => match act {
@@ -2350,6 +2383,7 @@ mod tests {
                     Key::NotifyAccess => assert!(st.cmds.iter().any(|c| matches!(c, Command::Notify(_)))),
                     Key::AutoLockApps => assert!(st.cmds.contains(&Command::PickLockApps)),
                     Key::LockKey => assert!(st.cmds.contains(&Command::PickLockKey)),
+                    Key::MicKey => assert!(st.cmds.contains(&Command::PickMicKey)),
                     Key::StartPage => assert!(st.cmds.contains(&Command::PickStartPage)),
                     Key::BackupExport => assert!(st.cmds.contains(&Command::BackupExport)),
                     Key::BackupImport => assert!(st.cmds.is_empty(), "the first press only asks"),

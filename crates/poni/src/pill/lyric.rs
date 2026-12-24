@@ -300,8 +300,10 @@ impl Follow {
             // Asked again before the next frame (an event between frames): what this frame said.
             Some((at, t)) if now <= at => (at, t),
             _ => {
-                let lead = lyrics_lead_s(&m.app_id) + f64::from(st.settings.lyrics_offset_ms) / 1000.0;
-                let t = self.clock.tick(now, tl.position_at(now) + lead, playing, rate) + LYRIC_LEAD_S;
+                // The shift goes on after the clock, which would ease into a
+                // change of it instead of taking it at once.
+                let shift = f64::from(st.lyrics_offset_ms()) / 1000.0;
+                let t = self.clock.tick(now, tl.position_at(now) + lyrics_lead_s(&m.app_id), playing, rate) + shift + LYRIC_LEAD_S;
                 self.read = Some((now, t));
                 (now, t)
             }

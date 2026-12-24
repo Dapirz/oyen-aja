@@ -166,7 +166,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     let accent = eq_color(st.media_accent(), ui.c.look().light);
     let lyrics_on = st.settings.lyrics;
     let pronounce = st.settings.lyrics_pronunciation;
-    let offset_s = f64::from(st.settings.lyrics_offset_ms) / 1000.0;
+    let offset_s = f64::from(st.lyrics_offset_ms()) / 1000.0;
     let Some(m) = st.media.as_ref() else { return };
 
     let scale = ui.c.scale().max(0.5);
@@ -182,8 +182,9 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     // Where the lyrics are, as in Classic: the player's position plus its
     // known lag and the user's own shift, on a clock that rides out jumpy
     // reports.
-    let lead = lyrics_lead_s(&m.app_id) + offset_s;
-    let lyric_pos = a.clock.tick(now, pos + lead, playing && has_dur, tl.rate);
+    let lag = lyrics_lead_s(&m.app_id);
+    let lead = lag + offset_s;
+    let lyric_pos = a.clock.tick(now, pos + lag, playing && has_dur, tl.rate) + offset_s;
     let mut acts: Vec<MediaCmd> = Vec::new();
     let mut anim = false;
 
@@ -197,7 +198,9 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     classic::follow(&mut a.art_scale, &mut a.art_vel, art_target, classic::ART_OMEGA, dt);
     let art_settled = classic::settle(&mut a.art_scale, &mut a.art_vel, art_target, 0.0005, 0.005);
     anim |= !art_settled;
-    draw_art(ui, m.art.as_ref(), Rect::new(x0, y0, ART, ART), a.art_scale, art_settled.then_some(scale));
+    let cover = Rect::new(x0, y0, ART, ART);
+    draw_art(ui, m.art.as_ref(), cover, a.art_scale, art_settled.then_some(scale));
+    let player = classic::cover_button(ui, cover, a.art_scale, ART_RADIUS * a.art_scale).then(|| classic::open_player(m));
 
     // The player's name, the title and the artist, in a column that stops
     // short of the equalizer.
@@ -271,16 +274,21 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     let mut other_copy = false;
     let mut synced_shown = false;
     let mut get_ja_readings = false;
+    let mut device_ms = None;
     if let Some(lyr_w) = cols.lyrics_w {
         let col = Rect::new(snap(x0 + area.w - lyr_w), y0, lyr_w, H_SESSION);
         let offer = if pronounce && st.lyrics.wants_ja_readings { addons::ja_offer(st.addon(addons::JAPANESE_READINGS.id)) } else { None };
-        let ctx = LyricsCtx { now, pos: lyric_pos, lead, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer };
+        let ctx = LyricsCtx { now, pos: lyric_pos, lead, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer, device_ms: classic::device_offset(st) };
         let out = classic::draw_lyrics(ui, &st.lyrics, &mut st.ui, col, a, fr, &ctx, &mut acts);
         anim |= out.animating;
         synced_shown = out.synced;
         open_credit = out.open_credit;
         other_copy = out.other_copy;
         get_ja_readings = out.get_ja_readings;
+        device_ms = out.device_ms;
+    }
+    if let Some(ms) = device_ms {
+        classic::keep_device_offset(st, ms);
     }
 
     // The equalizer dances only on the frames the page gets anyway while
@@ -304,6 +312,9 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
 
     for c in acts {
         classic::push_media(st, c);
+    }
+    if let Some(c) = player {
+        st.cmd(c);
     }
     if other_copy {
         st.cmd(Command::OtherLyrics);

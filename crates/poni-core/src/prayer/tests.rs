@@ -290,6 +290,20 @@ fn iqomah_counts_down_after_each_prayer() {
 }
 
 #[test]
+fn syuruq_comes_at_sunrise_and_before() {
+    let s = jakarta();
+    let from = at(&s, "2026-10-24", "00:00");
+    let rise = day_times(&s, parse_day("2026-10-24")).unwrap().terbit;
+    assert!(syuruq_between(&s, from, from + 86_400, None).is_empty());
+    assert_eq!(syuruq_between(&s, from, from + 86_400, Some(0)), vec![(rise, rise)]);
+    assert_eq!(syuruq_between(&s, from, from + 86_400, Some(10)), vec![(rise - 600, rise), (rise, rise)]);
+    // (from, to], as the prayers'.
+    assert_eq!(syuruq_between(&s, rise - 600, rise, Some(10)), vec![(rise, rise)]);
+    assert!(syuruq_between(&s, rise, rise + 3600, Some(10)).is_empty());
+    assert!(syuruq_between(&s, rise, rise - 3600, Some(10)).is_empty());
+}
+
+#[test]
 fn prayers_between_lists_each_once_in_order() {
     let s = jakarta();
     let from = at(&s, "2026-10-24", "00:00");

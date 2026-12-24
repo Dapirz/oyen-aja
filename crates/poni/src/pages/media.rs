@@ -21,6 +21,7 @@
 use crate::commands::{Command, MediaCmd};
 use crate::gfx::{ts, TextStyle, Weight};
 use crate::icons::Icon;
+use crate::settings_window::offset_text;
 use crate::state::{AppState, LyricsState, LyricsStatus, MediaSession, PageUiState};
 use crate::ui::{wid, wid_n, Ui, WidgetId};
 use poni_core::addons;
@@ -115,6 +116,9 @@ const CREDIT_FADE_S: f32 = 0.15;
 /// The Japanese readings offer shrinks to fit the column, to no less than this
 /// of the caption size (beyond that it's cut).
 const OFFER_MIN_SCALE: f32 = 0.85;
+/// The output timing's − and + and what a press moves it (ms).
+const NUDGE_BTN: f32 = 14.0;
+const NUDGE_STEP_MS: i32 = 100;
 /// In "Wrong lyrics?"'s place while another copy is looked for.
 pub(crate) const OTHER_LOOKING: &str = "Looking\u{2026}";
 const OTHER_LABEL: &str = "Wrong lyrics?";
@@ -364,8 +368,10 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     let pos = tl.position_at(now);
     // Where the lyrics are: the player's position, plus its known lag and the
     // user's own shift, on a clock that rides out jumpy reports.
-    let lead = lyrics_lead_s(&m.app_id) + f64::from(st.settings.lyrics_offset_ms) / 1000.0;
-    let lyric_pos = a.clock.tick(now, pos + lead, playing && tl.has_duration(), tl.rate);
+    let (lag, shift) = (lyrics_lead_s(&m.app_id), f64::from(st.lyrics_offset_ms()) / 1000.0);
+    let lead = lag + shift;
+    // The shift goes on after the clock, so a change of it shows at once.
+    let lyric_pos = a.clock.tick(now, pos + lag, playing && tl.has_duration(), tl.rate) + shift;
     let has_dur = tl.has_duration();
     let mut acts: Vec<MediaCmd> = Vec::new();
     let mut anim = false;
@@ -381,7 +387,9 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     let art_settled = settle(&mut a.art_scale, &mut a.art_vel, art_target, 0.0005, 0.005);
     anim |= !art_settled;
     let art_px = if art_settled { Some(scale) } else { None };
-    draw_art(ui, m, Rect::new(x0, y0 + ART_TOP, ART, ART), a.art_scale, art_px);
+    let cover = Rect::new(x0, y0 + ART_TOP, ART, ART);
+    draw_art(ui, m, cover, a.art_scale, art_px);
+    let player = cover_button(ui, cover, a.art_scale, ART_RADIUS * a.art_scale).then(|| open_player(m));
 
     // Title, artist, player.
     let title = match m.title.trim() {
@@ -460,18 +468,23 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     let mut other_copy = false;
     let mut synced_shown = false;
     let mut get_ja_readings = false;
+    let mut device_ms = None;
     if show_lyrics {
         let pronounce = st.settings.lyrics_pronunciation;
         // A Japanese song whose kanji went unread: the readings add-on coming
         // in (the app switched it on), or offered after a switch-off by hand.
         let offer = if pronounce && st.lyrics.wants_ja_readings { addons::ja_offer(st.addon(addons::JAPANESE_READINGS.id)) } else { None };
-        let ctx = LyricsCtx { now, pos: lyric_pos, lead, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer };
+        let ctx = LyricsCtx { now, pos: lyric_pos, lead, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer, device_ms: device_offset(st) };
         let out = draw_lyrics(ui, &st.lyrics, &mut st.ui, col, a, fr, &ctx, &mut acts);
         anim |= out.animating;
         synced_shown = out.synced;
         open_credit = out.open_credit;
         other_copy = out.other_copy;
         get_ja_readings = out.get_ja_readings;
+        device_ms = out.device_ms;
+    }
+    if let Some(ms) = device_ms {
+        keep_device_offset(st, ms);
     }
 
     // Real transitions (a lyric scroll catching up, a press) get full-rate
@@ -486,6 +499,9 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     for c in acts {
         push_media(st, c);
     }
+    if let Some(c) = player {
+        st.cmd(c);
+    }
     if open_credit {
         let url = source_url(lyrics_source(&st.lyrics)).to_string();
         st.cmd(Command::OpenUrl(url));
@@ -499,6 +515,17 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
         st.settings.set_addon(addons::JAPANESE_READINGS.id, true);
         st.cmd(Command::SaveSettings);
     }
+}
+
+/// The current audio output's own lyrics shift (None: no output known, so
+/// there is nothing to keep one for).
+pub(crate) fn device_offset(st: &AppState) -> Option<i32> {
+    (!st.output_id.is_empty()).then(|| st.settings.device_offset_ms(&st.output_id))
+}
+
+pub(crate) fn keep_device_offset(st: &mut AppState, ms: i32) {
+    st.settings.set_device_offset_ms(&st.output_id, ms);
+    st.cmd(Command::SaveSettings);
 }
 
 /// Queue a media command; seeks also move the local timeline right away so
@@ -520,6 +547,24 @@ pub(crate) fn push_media(st: &mut AppState, c: MediaCmd) {
         other => other,
     };
     st.media_cmd(c);
+}
+
+/// The cover opens the playing app: its button over the art as drawn (`r`
+/// scaled by `scale`), with a light wash and edge under the pointer. True
+/// when clicked.
+pub(crate) fn cover_button(ui: &mut Ui, r: Rect, scale: f32, radius: f32) -> bool {
+    let rr = Rect::from_center(r.center(), r.w * scale, r.h * scale);
+    let resp = ui.button(wid("media_cover"), rr);
+    if resp.hovered {
+        let k = if resp.pressed { 0.16 } else { 0.08 };
+        ui.c.fill_rrect(rr, radius, Color::white(k));
+        ui.c.stroke_rrect(rr, radius, Color::white(0.30), 1.0);
+    }
+    resp.clicked
+}
+
+pub(crate) fn open_player(m: &MediaSession) -> Command {
+    Command::OpenPlayer { app_id: m.app_id.clone(), title: m.title.clone() }
 }
 
 /// Cover art (or a placeholder tile) scaled about its centre by `scale`;
@@ -616,6 +661,8 @@ pub(crate) struct LyricsCtx<'a> {
     /// In the credit's place, always shown: the Japanese readings add-on's
     /// line (`poni_core::addons::ja_offer`) and whether a click gets it.
     pub(crate) offer: Option<(String, bool)>,
+    /// The audio output's own lyrics shift (`device_offset`).
+    pub(crate) device_ms: Option<i32>,
 }
 
 #[derive(Default)]
@@ -627,6 +674,8 @@ pub(crate) struct LyricsOut {
     pub(crate) get_ja_readings: bool,
     /// "Wrong lyrics?" was clicked: show another LRCLIB copy.
     pub(crate) other_copy: bool,
+    /// The output's shift was changed to this.
+    pub(crate) device_ms: Option<i32>,
 }
 
 enum View<'a> {
@@ -732,6 +781,10 @@ pub(crate) fn draw_lyrics(
             out.other_copy = draw_other(ui, col, &credit, &lyr.other_note, k);
         }
     }
+    if let Some(ms) = ctx.device_ms.filter(|_| out.synced && a.credit_k > 0.0) {
+        let note = if other { Some(lyr.other_note.as_str()) } else { None };
+        out.device_ms = draw_nudge(ui, col, &credit, note, ctx.offer.is_some(), ms, smoothstep(a.credit_k));
+    }
     out
 }
 
@@ -754,6 +807,43 @@ fn draw_other(ui: &mut Ui, col: Rect, credit: &str, note: &str, alpha: f32) -> b
     let color = if resp.hovered { palette::TEXT } else { palette::TEXT_DIM };
     ui.c.with_alpha(alpha, |c| c.text(label, r, &ts.color(color).right()));
     resp.clicked
+}
+
+/// The audio output's own lyrics timing, "− +0.2 s +": in the credit's row,
+/// left of "Wrong lyrics?" (`other`: its note) where all fit, else at the
+/// column's top. As Settings' Timing: + shows the lines later; a click on the
+/// value takes it back to none. Returns the new shift.
+fn draw_nudge(ui: &mut Ui, col: Rect, credit: &str, other: Option<&str>, row_taken: bool, ms: i32, alpha: f32) -> Option<i32> {
+    let ts = TextStyle::caption();
+    let cw = ui.c.measure(credit, &ts, col.w).0;
+    // What "Wrong lyrics?" takes, when `draw_other` finds room for it.
+    let tw = other.map(|note| ui.c.measure(if note.is_empty() { OTHER_LABEL } else { note }, &ts, col.w).0);
+    let right = col.right() - tw.filter(|tw| cw + tw + 16.0 <= col.w).map_or(0.0, |tw| tw + 10.0);
+    let slot = ui.c.measure("On time", &ts, col.w).0.max(ui.c.measure("+5.0 s", &ts, col.w).0).ceil() + 4.0;
+    let w = slot + 2.0 * NUDGE_BTN;
+    let in_row = !row_taken && right - w >= col.x + cw + 8.0;
+    let r = if in_row { Rect::new(right - w, col.bottom() - CREDIT_H, w, CREDIT_H) } else { Rect::new(col.right() - w, col.y, w, CREDIT_H) };
+    if !in_row {
+        // Over the lines: a backing keeps it readable.
+        ui.c.with_alpha(alpha, |c| c.fill_rrect(r.inset(-3.0, -1.0), 7.0, Color::black(0.85)));
+    }
+    let part = |ui: &mut Ui, id: &str, at: Rect, label: &str, click: bool| {
+        let resp = click.then(|| ui.button(wid(id), at.inset(-1.0, -4.0)));
+        let color = if resp.as_ref().is_some_and(|r| r.hovered) { palette::TEXT } else { palette::TEXT_DIM };
+        ui.c.with_alpha(alpha, |c| c.text(label, at, &ts.color(color).center()));
+        resp.is_some_and(|r| r.clicked)
+    };
+    // The shown value counts the other way: positive is later.
+    let earlier = part(ui, "media_lyrics_earlier", Rect::new(r.x, r.y, NUDGE_BTN, r.h), "\u{2212}", true);
+    let reset = part(ui, "media_lyrics_reset", Rect::new(r.x + NUDGE_BTN, r.y, slot, r.h), &offset_text(ms), ms != 0);
+    let later = part(ui, "media_lyrics_later", Rect::new(r.x + NUDGE_BTN + slot, r.y, NUDGE_BTN, r.h), "+", true);
+    let to = match (earlier, reset, later) {
+        (true, ..) => ms + NUDGE_STEP_MS,
+        (_, true, _) => 0,
+        (.., true) => ms - NUDGE_STEP_MS,
+        _ => return None,
+    };
+    Some(to.clamp(-5000, 5000))
 }
 
 /// Centred icon + message for loading / missing lyrics.
