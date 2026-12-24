@@ -22,7 +22,7 @@ mod settings_ui;
 use crate::activities::{self, Mode};
 use crate::clock;
 use crate::commands::{Command, MediaCmd, NotifyCmd};
-use crate::events::{AppEvent, AppleMusicStatus, EventSink, SendHwnd, WM_APP_APPBAR, WM_APP_EVENT, WM_APP_FRAME, WM_APP_TRAY};
+use crate::events::{AppEvent, EventSink, SendHwnd, WM_APP_APPBAR, WM_APP_EVENT, WM_APP_FRAME, WM_APP_TRAY};
 use crate::gfx::{px_rect, px_union, scale_about, union_rect, Canvas, Gfx, HitMask};
 use crate::icons::Icon;
 use crate::island::{Geom, Island, SHOULDER};
@@ -859,6 +859,18 @@ impl App {
                 match std::fs::remove_file(&old_pairs) {
                     Ok(()) => crate::plog::write("INFO", "phone drop: the old paired phones file deleted"),
                     Err(e) => crate::plog::write("WARN", &format!("phone drop: the old paired phones file stays ({e})")),
+                }
+            }
+            // Apple Music left the app: the token (and the web player's) a
+            // copy from before kept goes, once. Its cached lyrics go with
+            // the lyrics cache's pruning (`services::lyrics`).
+            if self.selftest.is_none() {
+                for path in paths::old_apple_music_paths() {
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => crate::plog::write("INFO", "apple music: an old token file deleted"),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => crate::plog::write("WARN", &format!("apple music: an old token file stays ({e})")),
+                    }
                 }
             }
             // Meeting notes left the app: its Gemini key and the audio of a

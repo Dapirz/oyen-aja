@@ -1,4 +1,4 @@
-//! Music: the cover's shade, Apple Music's token, lyrics and the player.
+//! Music: the cover's shade, lyrics and the player.
 
 use super::*;
 
@@ -52,54 +52,6 @@ impl App {
         moving
     }
 
-    /// Save the Apple Music token copied from the browser (sealed with DPAPI)
-    /// and take it off the clipboard.
-    pub(super) fn use_apple_music_token(&mut self) {
-        let text = services::clipboard::read_text(self.hwnd).unwrap_or_default();
-        let Some(token) = poni_core::applemusic::clean_user_token(&text) else {
-            self.st.notify(Icon::Lyrics, palette::ORANGE, "No Apple Music token copied", "Copy media-user-token first", 6.0, None);
-            return;
-        };
-        if let Err(e) = services::secret::save(&paths::apple_music_token_path(), &token) {
-            pwarn!("apple music: cannot save the token ({e})");
-            self.st.notify(Icon::Lyrics, palette::ORANGE, "Couldn't save the token", "Details in hihu.log", 5.0, None);
-            return;
-        }
-        pinfo!("apple music: token saved");
-        self.st.clip.forget(&token);
-        self.own_clip = Some(String::new());
-        services::clipboard::set_text(self.helper, "");
-        if let Some(s) = self.services.as_ref() {
-            s.apple_music_token_changed();
-        }
-        self.refetch_lyrics();
-        self.st.notify(Icon::Lyrics, palette::BLUE, "Checking the Apple Music token", "One moment", 4.0, None);
-    }
-
-    pub(super) fn forget_apple_music_token(&mut self) {
-        if let Err(e) = services::secret::delete(&paths::apple_music_token_path()) {
-            pwarn!("apple music: cannot remove the token ({e})");
-            self.st.notify(Icon::Lyrics, palette::ORANGE, "Couldn't remove the token", "Details in hihu.log", 5.0, None);
-            return;
-        }
-        pinfo!("apple music: token removed");
-        if let Some(s) = self.services.as_ref() {
-            s.apple_music_token_changed();
-        }
-        self.refetch_lyrics();
-        self.st.notify(Icon::Lyrics, palette::BLUE, "Apple Music lyrics off", "Lyrics from LRCLIB only", 4.0, None);
-    }
-
-    pub(super) fn on_apple_music(&mut self, status: AppleMusicStatus) {
-        let (color, title, subtitle) = match status {
-            AppleMusicStatus::Accepted => (palette::GREEN, "Apple Music lyrics on", "LRCLIB fills in the rest"),
-            AppleMusicStatus::Rejected => (palette::ORANGE, "Apple Music token not accepted", "Copy a fresh one from music.apple.com"),
-            AppleMusicStatus::Unreachable => (palette::ORANGE, "Can't reach Apple Music", "Token saved; trying again later"),
-            AppleMusicStatus::NoAccess => (palette::ORANGE, "No lyrics from Apple Music", "They need an Apple Music subscription"),
-        };
-        self.st.notify(Icon::Lyrics, color, title, subtitle, 6.0, None);
-    }
-
     /// Someone is back (unlock, display on): ask for the lyrics of a track
     /// that changed while nobody was there. Nothing else sets Idle with a
     /// title and the setting on, so one request per track at most.
@@ -121,7 +73,7 @@ impl App {
     /// (it said 0 first): the LRCLIB timing check ran without it, so synced
     /// lyrics may be showing for a different recording. Ask once more per
     /// track; the entry is cached, so this is a read, and a "Wrong lyrics?"
-    /// pick stays what it is. Apple Music and unsynced lyrics need no check.
+    /// pick stays what it is. Unsynced lyrics need no check.
     pub(super) fn lyrics_length_came(&mut self) {
         if !self.st.settings.lyrics || self.session_locked || self.display_off {
             return;
@@ -138,17 +90,6 @@ impl App {
         }
     }
 
-    /// Look up the current track's lyrics again (the sources changed).
-    fn refetch_lyrics(&mut self) {
-        if !self.st.settings.lyrics {
-            return;
-        }
-        let Some(m) = self.st.media.clone().filter(|m| !m.title.is_empty()) else { return };
-        if let Some(svc) = self.services.as_ref() {
-            self.st.lyrics = LyricsState { track_key: m.track_key.clone(), status: LyricsStatus::Loading, ..Default::default() };
-            svc.request_lyrics(&m);
-        }
-    }
 
     /// (player, track, playing) of the current media session.
     pub(super) fn media_snapshot(&self) -> Option<(String, String, bool)> {

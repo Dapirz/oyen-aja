@@ -387,7 +387,6 @@ impl App {
             AppEvent::ShelfThumb { path, image } => {
                 self.st.shelf_thumbs.insert(path, image);
             }
-            AppEvent::AppleMusic(status) => self.on_apple_music(status),
             AppEvent::Autostart(on) => self.st.ui.autostart = Some(on),
             AppEvent::Addon { id, status } => {
                 // A late report from before a switch-off doesn't bring it back.
@@ -629,7 +628,6 @@ impl App {
                     shell::open_notification(&app, id);
                     self.collapse();
                 }
-                Command::Menu(c) => self.on_menu(c),
             }
         }
     }

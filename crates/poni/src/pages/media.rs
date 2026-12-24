@@ -28,7 +28,6 @@ use poni_core::addons;
 use poni_core::datetime::fmt_duration;
 use poni_core::geom::{lerp, palette, Color, Point, Rect};
 use poni_core::lrc::Lyrics;
-use poni_core::nowplaying::lyrics_lead_s;
 use poni_core::romanize::Ruby;
 use poni_core::timeline::LyricClock;
 use std::cell::Cell;
@@ -136,12 +135,7 @@ pub(crate) fn lyrics_source(lyr: &LyricsState) -> &str {
 }
 
 /// The site the credit opens.
-pub(crate) fn source_url(source: &str) -> &'static str {
-    match source {
-        "Apple Music" => "https://music.apple.com",
-        _ => "https://lrclib.net",
-    }
-}
+pub(crate) const SOURCE_URL: &str = "https://lrclib.net";
 
 const PLAIN_SIZE: f32 = ts::BODY;
 const PLAIN_GAP: f32 = 5.0;
@@ -366,12 +360,11 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     let playing = m.is_playing();
     let tl = m.timeline;
     let pos = tl.position_at(now);
-    // Where the lyrics are: the player's position, plus its known lag and the
-    // user's own shift, on a clock that rides out jumpy reports.
-    let (lag, shift) = (lyrics_lead_s(&m.app_id), f64::from(st.lyrics_offset_ms()) / 1000.0);
-    let lead = lag + shift;
+    // Where the lyrics are: the player's position plus the user's own shift,
+    // on a clock that rides out jumpy reports.
+    let shift = f64::from(st.lyrics_offset_ms()) / 1000.0;
     // The shift goes on after the clock, so a change of it shows at once.
-    let lyric_pos = a.clock.tick(now, pos + lag, playing && tl.has_duration(), tl.rate) + shift;
+    let lyric_pos = a.clock.tick(now, pos, playing && tl.has_duration(), tl.rate) + shift;
     let has_dur = tl.has_duration();
     let mut acts: Vec<MediaCmd> = Vec::new();
     let mut anim = false;
@@ -422,10 +415,6 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
         let seekable = m.can_seek;
         let hover = seekable && ui.hovered(Rect::new(bar.x, bar.y - 6.0, bar.w, bar.h + 12.0));
         let scrub = ui.progress_bar(wid_n("media_seek", wid(&m.track_key)), bar, tl.progress_at(now), accent, seekable);
-        if scrub.began {
-            // A drag starts: the player can get ready for the seek meanwhile.
-            acts.push(MediaCmd::Prepare);
-        }
         if let Some(f) = scrub.released {
             acts.push(MediaCmd::Seek(f as f64 * tl.duration_s));
         }
@@ -474,7 +463,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
         // A Japanese song whose kanji went unread: the readings add-on coming
         // in (the app switched it on), or offered after a switch-off by hand.
         let offer = if pronounce && st.lyrics.wants_ja_readings { addons::ja_offer(st.addon(addons::JAPANESE_READINGS.id)) } else { None };
-        let ctx = LyricsCtx { now, pos: lyric_pos, lead, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer, device_ms: device_offset(st) };
+        let ctx = LyricsCtx { now, pos: lyric_pos, lead: shift, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer, device_ms: device_offset(st) };
         let out = draw_lyrics(ui, &st.lyrics, &mut st.ui, col, a, fr, &ctx, &mut acts);
         anim |= out.animating;
         synced_shown = out.synced;
@@ -503,7 +492,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
         st.cmd(c);
     }
     if open_credit {
-        let url = source_url(lyrics_source(&st.lyrics)).to_string();
+        let url = SOURCE_URL.to_string();
         st.cmd(Command::OpenUrl(url));
     }
     if other_copy {
@@ -649,7 +638,7 @@ pub(crate) struct LyricsCtx<'a> {
     /// Playback position (seconds).
     pub(crate) pos: f64,
     /// How far `pos` runs ahead of the player's own position (the player's
-    /// lag and the user's lyrics offset); a click seeks back by it.
+    /// user's lyrics offset); a click seeks back by it.
     pub(crate) lead: f64,
     /// Playing with a known length: frames are coming anyway.
     pub(crate) live: bool,
@@ -742,7 +731,7 @@ pub(crate) fn draw_lyrics(
     let vp = Rect::new(col.x, col.y, col.w, col.h - CREDIT_H - CREDIT_GAP);
     let mut out = LyricsOut::default();
     let source = lyrics_source(lyr);
-    // LRCLIB holds several copies of many songs; Apple Music has one.
+    // LRCLIB holds several copies of many songs.
     let other = source == DEFAULT_SOURCE && !matches!(view, View::Status { .. });
     let credit = match view {
         View::Status { msg, busy } => {

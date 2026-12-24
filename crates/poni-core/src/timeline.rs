@@ -87,7 +87,7 @@ impl PendingSeek {
     /// How long a seek may go unconfirmed.
     pub const CONFIRM_S: f64 = 3.0;
     /// A report this close to where the seek should be by now confirms it
-    /// (Apple Music reports about half a second behind, and unevenly).
+    /// (players can report about half a second behind, and unevenly).
     pub const TOLERANCE_S: f64 = 1.5;
 
     /// A seek to `target_s`, asked for at monotonic time `now`.
@@ -125,8 +125,7 @@ impl PendingSeek {
 /// A steady clock for synced lyrics, fed every frame with the player's
 /// position estimate.
 ///
-/// Some players report a jumpy position (Apple Music for Windows is the worst
-/// for it): each report can land a few hundred milliseconds off the last
+/// Some players report a jumpy position: each report can land a few hundred milliseconds off the last
 /// one. Followed directly, the lyrics stutter and can flick back a line. This
 /// clock runs at the playback rate on its own and eases towards the reports
 /// instead, never running backwards while playing; a big difference (a seek,
@@ -210,7 +209,7 @@ mod tests {
         let seek = PendingSeek::new(200.0, 100.0);
         // The player's next report still says ~31 s: held.
         assert!(seek.holds(&Timeline::new(30.0, 260.0, 99.0, true), 100.5));
-        // Its report from after the seek, half a second behind (Apple Music): passed.
+        // Its report from after the seek, half a second behind: passed.
         assert!(!seek.holds(&Timeline::new(200.7, 260.0, 101.2, true), 101.2));
         // Paused: the target doesn't move.
         assert!(!seek.holds(&Timeline::new(200.0, 260.0, 100.0, false), 102.0));

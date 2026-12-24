@@ -3,8 +3,6 @@
 
 pub mod addons;
 pub mod adzan;
-pub mod applemusic;
-pub mod applemusic_ui;
 pub mod audio;
 pub mod banners;
 pub mod backdrop;
@@ -133,13 +131,6 @@ impl Services {
     pub fn request_lyrics(&self, s: &MediaSession) {
         if let Some(l) = &self.lyrics {
             l.request(s);
-        }
-    }
-
-    /// The Apple Music token on disk was saved or removed.
-    pub fn apple_music_token_changed(&self) {
-        if let Some(l) = &self.lyrics {
-            l.apple_token_changed();
         }
     }
 

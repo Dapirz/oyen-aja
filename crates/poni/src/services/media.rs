@@ -19,7 +19,6 @@
 
 use crate::commands::MediaCmd;
 use crate::events::{AppEvent, EventSink};
-use crate::services::applemusic_ui::AppleMusicUi;
 use crate::state::MediaSession;
 use poni_core::nowplaying::{self, Controls as Caps};
 use poni_core::timeline::{PendingSeek, Timeline};
@@ -395,9 +394,6 @@ struct Worker {
     pending_seek: Option<PendingSeek>,
     /// The controls a player last reported, as logged (session id, controls).
     logged_caps: Option<(String, Caps)>,
-    /// Apple Music's own slider and back button (it declines both from the
-    /// media session).
-    apple_ui: AppleMusicUi,
     /// Position jumps logged for the shown track so far.
     timeline_logs: u32,
     refresh_at: Option<Instant>,
@@ -428,7 +424,6 @@ impl Worker {
             force_timeline: false,
             pending_seek: None,
             logged_caps: None,
-            apple_ui: AppleMusicUi::default(),
             timeline_logs: 0,
             refresh_at: None,
             last_refresh: None,
@@ -762,8 +757,7 @@ impl Worker {
                             self.schedule(SITE_RECHECK);
                         }
                     }
-                    let (artist, album) = nowplaying::artist_album(&app_id, p.artist, p.album);
-                    self.meta = Some(Meta { app_id, app_name, title: p.title, artist, album });
+                    self.meta = Some(Meta { app_id, app_name, title: p.title, artist: p.artist, album: p.album });
                     self.thumb = p.thumb;
                     self.props_retries = 0;
                     fresh_props = true;
@@ -826,7 +820,7 @@ impl Worker {
             );
             self.logged_caps = Some((aumid.clone(), reported));
         }
-        let caps = nowplaying::island_controls(aumid, reported, timeline.has_duration());
+        let caps = nowplaying::island_controls(reported, timeline.has_duration());
 
         self.publish(caps, timeline, fresh_props, explicit_props, force);
         Ok(())
@@ -965,27 +959,18 @@ impl Worker {
         // The followed session's length and seek check don't apply to another.
         let followed = Some(i) == chosen;
         let session = self.sessions[i].session.clone();
-        let apple = nowplaying::is_apple_music(&self.sessions[i].aumid);
-        if cmd == MediaCmd::Prepare {
-            if apple {
-                self.apple_ui.prepare_seek();
-            }
-            return;
-        }
         let result = match &cmd {
             MediaCmd::PlayPause => toggle_play_pause(&session),
             MediaCmd::Pause => run_bool(session.TryPauseAsync()),
             MediaCmd::Next => run_bool(session.TrySkipNextAsync()),
-            MediaCmd::Prev if apple => self.apple_back(&session),
             MediaCmd::Prev => run_bool(session.TrySkipPreviousAsync()),
-            MediaCmd::Prepare => return,
             MediaCmd::Seek(s) => {
                 if !s.is_finite() {
                     return;
                 }
                 let duration = if followed { self.shown.as_ref().map_or(0.0, |sh| sh.timeline.duration_s) } else { 0.0 };
                 let secs = if duration > 0.0 { s.clamp(0.0, duration) } else { s.max(0.0) };
-                let result = if apple { self.apple_seek(&session, secs, duration) } else { self.session_seek(&session, secs) };
+                let result = self.session_seek(&session, secs);
                 if followed {
                     self.pending_seek = matches!(result, Ok(true)).then(|| PendingSeek::new(secs, crate::clock::mono()));
                 }
@@ -1010,38 +995,6 @@ impl Worker {
     fn session_seek(&self, session: &Session, secs: f64) -> Result<bool, OpErr> {
         let ticks = ((secs * TICKS_PER_S).round() as i64).saturating_add(self.start_ticks);
         run_bool(session.TryChangePlaybackPositionAsync(ticks))
-    }
-
-    /// Apple Music declines seeks from the media session: move its own
-    /// progress slider, and ask the session only when the slider can't be
-    /// reached.
-    fn apple_seek(&mut self, session: &Session, secs: f64, duration: f64) -> Result<bool, OpErr> {
-        if duration > 0.0 {
-            match self.apple_ui.seek(secs / duration) {
-                Ok(()) => {
-                    crate::pinfo!("media: moved Apple Music's own progress slider to {secs:.1} s");
-                    return Ok(true);
-                }
-                Err(e) => crate::pinfo!("media: Apple Music's progress slider: {e}; asking its media session"),
-            }
-        }
-        self.session_seek(session, secs)
-    }
-
-    /// Apple Music usually reports Previous as off: press its own back button
-    /// (restart the song, or go back one), and ask the media session only when
-    /// the button can't be reached.
-    fn apple_back(&mut self, session: &Session) -> Result<bool, OpErr> {
-        match self.apple_ui.skip_back() {
-            Ok(()) => {
-                crate::pinfo!("media: pressed Apple Music's own back button");
-                Ok(true)
-            }
-            Err(e) => {
-                crate::pinfo!("media: Apple Music's back button: {e}; asking its media session");
-                run_bool(session.TrySkipPreviousAsync())
-            }
-        }
     }
 }
 
@@ -1242,7 +1195,6 @@ const KNOWN_APPS: &[(&str, &str)] = &[
     ("youtubemusic", "YouTube Music"),
     ("ytmdesktop", "YouTube Music"),
     ("spotify", "Spotify"),
-    ("applemusic", "Apple Music"),
     ("zunemusic", "Media Player"),
     ("vlc", "VLC"),
     ("msedge", "Edge"),
@@ -1332,7 +1284,6 @@ mod tests {
         assert_eq!(known_app_name("Opera"), Some("Opera"));
         assert_eq!(known_app_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), Some("Media Player"));
         assert_eq!(known_app_name("VideoLAN.VLC"), Some("VLC"));
-        assert_eq!(known_app_name("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"), Some("Apple Music"));
         assert_eq!(known_app_name("com.github.th-ch.youtube-music"), Some("YouTube Music"));
         assert_eq!(known_app_name("Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod"), Some("YouTube Music"));
         assert_eq!(known_app_name("Chrome._crx_abcdefabcdefabcdefabcdefabcdefab"), None);

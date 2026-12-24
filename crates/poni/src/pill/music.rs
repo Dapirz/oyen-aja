@@ -15,8 +15,7 @@
 //!
 //! What the player does is Classic's, exactly: the same seek path
 //! (`ui.progress_bar`, `MediaCmd::Prepare` when a drag starts and `Seek` on
-//! release, the timeline moved at once by `pages::media::push_media`, which
-//! is also where Apple Music's own slider and back button come in), the
+//! release, the timeline moved at once by `pages::media::push_media`), the
 //! same commands, widget ids and disabled states, the art's paused shrink,
 //! and the same frames: none at rest, ambient ones while music plays, full
 //! rate only while something catches up.
@@ -36,7 +35,6 @@ use crate::ui::{wid, wid_n, Ui, WidgetId};
 use poni_core::datetime::fmt_duration;
 use poni_core::geom::{lerp, palette, Color, Point, Rect};
 use poni_core::addons;
-use poni_core::nowplaying::lyrics_lead_s;
 use poni_core::svgpath::Seg;
 
 // ---------------------------------------------------------------- layout (spec 6.7)
@@ -182,9 +180,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     // Where the lyrics are, as in Classic: the player's position plus its
     // known lag and the user's own shift, on a clock that rides out jumpy
     // reports.
-    let lag = lyrics_lead_s(&m.app_id);
-    let lead = lag + offset_s;
-    let lyric_pos = a.clock.tick(now, pos + lag, playing && has_dur, tl.rate) + offset_s;
+    let lyric_pos = a.clock.tick(now, pos, playing && has_dur, tl.rate) + offset_s;
     let mut acts: Vec<MediaCmd> = Vec::new();
     let mut anim = false;
 
@@ -236,10 +232,6 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     let bar = Rect::new(bar_x, snap(row_cy - BAR_H / 2.0), (snap(block.right() - slot - TIME_GAP) - bar_x).max(0.0), BAR_H);
     if has_dur {
         let scrub = ui.progress_bar(wid_n("media_seek", wid(&m.track_key)), bar, tl.progress_at(now), palette::TEXT, m.can_seek);
-        if scrub.began {
-            // A drag starts: the player can get ready for the seek meanwhile.
-            acts.push(MediaCmd::Prepare);
-        }
         if let Some(f) = scrub.released {
             acts.push(MediaCmd::Seek(f as f64 * tl.duration_s));
         }
@@ -278,7 +270,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
     if let Some(lyr_w) = cols.lyrics_w {
         let col = Rect::new(snap(x0 + area.w - lyr_w), y0, lyr_w, H_SESSION);
         let offer = if pronounce && st.lyrics.wants_ja_readings { addons::ja_offer(st.addon(addons::JAPANESE_READINGS.id)) } else { None };
-        let ctx = LyricsCtx { now, pos: lyric_pos, lead, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer, device_ms: classic::device_offset(st) };
+        let ctx = LyricsCtx { now, pos: lyric_pos, lead: offset_s, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer, device_ms: classic::device_offset(st) };
         let out = classic::draw_lyrics(ui, &st.lyrics, &mut st.ui, col, a, fr, &ctx, &mut acts);
         anim |= out.animating;
         synced_shown = out.synced;
@@ -320,7 +312,7 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
         st.cmd(Command::OtherLyrics);
     }
     if open_credit {
-        let url = classic::source_url(classic::lyrics_source(&st.lyrics)).to_string();
+        let url = classic::SOURCE_URL.to_string();
         st.cmd(Command::OpenUrl(url));
     }
     // As Classic's page: the Add-ons tab's switch; the app downloads it,
@@ -611,7 +603,7 @@ mod tests {
     #[test]
     fn the_player_name_reads_in_capitals() {
         assert_eq!(source_label("Spotify", true), "SPOTIFY");
-        assert_eq!(source_label(" Apple Music ", false), "APPLE MUSIC \u{b7} PAUSED");
+        assert_eq!(source_label(" Media Player ", false), "MEDIA PLAYER \u{b7} PAUSED");
         assert_eq!(source_label("", false), "PAUSED");
         assert_eq!(source_label("", true), "");
     }

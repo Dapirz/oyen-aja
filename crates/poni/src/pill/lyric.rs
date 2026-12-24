@@ -7,8 +7,8 @@
 //! `activities::draw_music`); their pill stays compact otherwise.
 //!
 //! The line is the Music page's (`pages/media.rs`): the player's position,
-//! plus its known lag (`lyrics_lead_s`) and the person's own shift
-//! (`lyrics_offset_ms`), on a [`LyricClock`] that rides out jumpy reports,
+//! plus the person's own shift (`lyrics_offset_ms`), on a [`LyricClock`] that
+//! rides out jumpy reports,
 //! picked a moment early ([`LYRIC_LEAD_S`]). The page's clock runs only while
 //! the page draws, so the pill keeps its own. Without the equalizer's frames
 //! the pill draws about once a line, too seldom for the clock to smooth
@@ -36,7 +36,6 @@ use crate::state::{AppState, LyricsStatus};
 use crate::ui::Ui;
 use poni_core::geom::{palette, Point, Rect};
 use poni_core::lrc::{LyricLine, Lyrics};
-use poni_core::nowplaying::lyrics_lead_s;
 use poni_core::romanize;
 use poni_core::timeline::LyricClock;
 use std::cell::RefCell;
@@ -230,7 +229,7 @@ fn spot_at(l: &Lyrics, t: f64) -> Option<Spot> {
 
 /// `new`, unless it steps back to an earlier spot while the song is less
 /// than [`BACK_S`] before the one on screen: players report late and
-/// unevenly (Apple Music the most), and following such a report would flick
+/// unevenly, and following such a report would flick
 /// the line back and forth. A bigger step back is a seek and is taken.
 fn steady(shown: Option<Spot>, new: Spot, t: f64) -> Spot {
     match shown {
@@ -303,7 +302,7 @@ impl Follow {
                 // The shift goes on after the clock, which would ease into a
                 // change of it instead of taking it at once.
                 let shift = f64::from(st.lyrics_offset_ms()) / 1000.0;
-                let t = self.clock.tick(now, tl.position_at(now) + lyrics_lead_s(&m.app_id), playing, rate) + shift + LYRIC_LEAD_S;
+                let t = self.clock.tick(now, tl.position_at(now), playing, rate) + shift + LYRIC_LEAD_S;
                 self.read = Some((now, t));
                 (now, t)
             }
@@ -626,25 +625,20 @@ mod tests {
     }
 
     #[test]
-    fn the_players_lag_and_the_persons_shift_move_the_line() {
+    fn the_persons_shift_moves_the_line() {
         // The first line (10 s) turns current 0.12 s early, as on the page...
-        let at = |app: &str, offset_ms: i32, pos: f64| {
+        let at = |offset_ms: i32, pos: f64| {
             let mut st = song(SONG);
-            st.media.as_mut().unwrap().app_id = app.into();
             st.settings.lyrics_offset_ms = offset_ms;
             report(&mut st, 100.0, pos, true);
             Follow::default().update(&st).unwrap().line
         };
-        assert_eq!(at("Spotify.exe", 0, 9.87), None);
-        assert_eq!(at("Spotify.exe", 0, 9.89), Some(0));
-        // ...0.45 s earlier still for Apple Music, which reports late...
-        let apple = "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App";
-        assert_eq!(at(apple, 0, 9.42), None);
-        assert_eq!(at(apple, 0, 9.44), Some(0));
+        assert_eq!(at(0, 9.87), None);
+        assert_eq!(at(0, 9.89), Some(0));
         // ...and as the person shifted it (positive: earlier).
-        assert_eq!(at("Spotify.exe", 500, 9.39), Some(0));
-        assert_eq!(at("Spotify.exe", -1000, 10.87), None);
-        assert_eq!(at("Spotify.exe", -1000, 10.89), Some(0));
+        assert_eq!(at(500, 9.39), Some(0));
+        assert_eq!(at(-1000, 10.87), None);
+        assert_eq!(at(-1000, 10.89), Some(0));
     }
 
     #[test]

@@ -16,7 +16,7 @@ Keep it light (see AGENTS.md): nothing runs at rest unless its feature is on.
 
 | Crate | What | Builds on |
 |---|---|---|
-| `crates/poni-core` | Logic and models with no Windows calls: settings and the JSON store, springs and frame timing, geometry and theme looks, lyrics (LRC, LRCLIB, Apple Music TTML, romaji in `romanize/`), prayer times (`prayer/`), the Hijri date (`hijri/`), the calendar (`agenda.rs`), tasks, Pomodoro, shelf, clipboard history, Screen time, notifications, the teleprompter, backup, add-ons and their checksums (`addons.rs`, `sha256.rs`). Unit-tested on any OS. | any OS |
+| `crates/poni-core` | Logic and models with no Windows calls: settings and the JSON store, springs and frame timing, geometry and theme looks, lyrics (LRC, LRCLIB, romaji in `romanize/`), prayer times (`prayer/`), the Hijri date (`hijri/`), the calendar (`agenda.rs`), tasks, Pomodoro, shelf, clipboard history, Screen time, notifications, the teleprompter, backup, add-ons and their checksums (`addons.rs`, `sha256.rs`). Unit-tested on any OS. | any OS |
 | `crates/studio-diorama` | The Diorama theme's pixel-art picture: a `Moment` and a `View` in, pixels out. No dependencies, no clock, no OS calls. | any OS |
 | `crates/poni` | The app: Win32, Direct2D and WinRT through `windows` 0.58. Its binary is `hihu`. | Windows |
 
@@ -218,7 +218,7 @@ An add-on with no files is just a switch.
 | Where | What |
 |---|---|
 | `%APPDATA%\Hihu\` | `settings.json`, `data.json` (tasks, events, shelf, focus counts, script), `screentime.json`, `banners.json` (Windows' banner settings to put back) |
-| `%LOCALAPPDATA%\Hihu\` | `hihu.log`, `lyrics\`, `addons\`, `clipboard.bin`, `apple-music-token.bin` (both sealed with DPAPI), `apple-music-web.json` |
+| `%LOCALAPPDATA%\Hihu\` | `hihu.log`, `lyrics\`, `addons\`, `clipboard.bin` (sealed with DPAPI) |
 | `Documents\Hihu Island\Backups\` | exported backups (settings and data, no secrets) |
 
 `PONI_HOME` moves all three into one folder (the self-test uses it).

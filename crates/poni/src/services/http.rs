@@ -1,4 +1,4 @@
-//! Minimal HTTPS requests (GET, POST/DELETE with a JSON body, POST of raw bytes, and file downloads with progress) over WinRT `Windows.Web.Http.HttpClient`.
+//! Minimal HTTPS requests (GET, and file downloads with progress) over WinRT `Windows.Web.Http.HttpClient`.
 //!
 //! Every call blocks until the response (headers and body) has arrived or the
 //! timeout has passed, so use it on worker threads only, never on the UI
@@ -14,10 +14,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use windows::core::{h, RuntimeType, HSTRING};
 use windows::Foundation::{AsyncOperationWithProgressCompletedHandler, AsyncStatus, IAsyncOperationWithProgress, Uri};
-use windows::Storage::Streams::{Buffer, DataReader, DataWriter, IBuffer, InputStreamOptions, UnicodeEncoding};
-use windows::Web::Http::Filters::HttpBaseProtocolFilter;
-use windows::Web::Http::Headers::HttpMediaTypeHeaderValue;
-use windows::Web::Http::{HttpBufferContent, HttpClient, HttpCompletionOption, HttpMethod, HttpRequestMessage, HttpResponseMessage, HttpStringContent, IHttpContent};
+use windows::Storage::Streams::{Buffer, DataReader, IBuffer, InputStreamOptions};
+use windows::Web::Http::{HttpClient, HttpCompletionOption, HttpResponseMessage, IHttpContent};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -34,24 +32,6 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
 /// One piece of a body.
 const CHUNK: u32 = 64 * 1024;
-
-/// A request body past this size (an IELTS answer's audio) goes as UTF-8
-/// bytes: a string body is copied to UTF-16 first, then encoded again.
-const BIG_BODY_BYTES: usize = 256 * 1024;
-
-/// The methods [`Client::send`] speaks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Method {
-    Get,
-}
-
-/// A request's body for [`Client::send_full`].
-#[derive(Clone, Copy, Debug)]
-pub enum Body<'a> {
-    None,
-    /// Sent as `application/json; charset=utf-8`.
-    Json(&'a str),
-}
 
 /// A complete response.
 #[derive(Clone, Debug)]
@@ -138,19 +118,6 @@ impl Client {
         Self::with(http, user_agent)
     }
 
-    /// A client that never follows a redirect (a 3xx comes back as it is),
-    /// for requests carrying a key in `Authorization`: it then only ever
-    /// goes to the host it was written for.
-    pub fn without_redirects(user_agent: &str) -> Result<Self, FetchError> {
-        let http = (|| {
-            let filter = HttpBaseProtocolFilter::new()?;
-            filter.SetAllowAutoRedirect(false)?;
-            HttpClient::Create(&filter)
-        })()
-        .map_err(|e| other("could not create an HTTP client", &e))?;
-        Self::with(http, user_agent)
-    }
-
     fn with(http: HttpClient, user_agent: &str) -> Result<Self, FetchError> {
         let headers = http.DefaultRequestHeaders().map_err(|e| other("could not set request headers", &e))?;
         let ua = HSTRING::from(user_agent);
@@ -173,61 +140,6 @@ impl Client {
         let out = read_response(&resp, deadline);
         let _ = resp.Close();
         out
-    }
-
-    /// GET `url` with extra request headers (`Authorization`, `Origin`, …).
-    pub fn get_with_headers(&self, url: &str, headers: &[(&str, &str)], timeout: Duration) -> Result<Response, FetchError> {
-        self.send(Method::Get, url, headers, None, timeout)
-    }
-
-    /// `method` on `url` with extra request headers and, when given, a JSON
-    /// body (sent as `application/json; charset=utf-8`).
-    pub fn send(&self, method: Method, url: &str, headers: &[(&str, &str)], json: Option<&str>, timeout: Duration) -> Result<Response, FetchError> {
-        let body = json.map_or(Body::None, Body::Json);
-        self.send_full(method, url, headers, body, None, timeout).map(|(r, _)| r)
-    }
-
-    /// `method` on `url` with extra request headers and `body`; with the
-    /// response, the value of its header `want` when asked for.
-    pub fn send_full(&self, method: Method, url: &str, headers: &[(&str, &str)], body: Body<'_>, want: Option<&str>, timeout: Duration) -> Result<(Response, Option<String>), FetchError> {
-        let json = match body {
-            Body::Json(s) => Some(s),
-            _ => None,
-        };
-        let deadline = Instant::now() + timeout;
-        let uri = Uri::CreateUri(&HSTRING::from(url)).map_err(|e| other("invalid URL", &e))?;
-        let method = match method {
-            Method::Get => HttpMethod::Get(),
-        }
-        .map_err(|e| other("could not create a request", &e))?;
-        let request = HttpRequestMessage::Create(&method, &uri).map_err(|e| other("could not create a request", &e))?;
-        let request_headers = request.Headers().map_err(|e| other("could not set request headers", &e))?;
-        for (name, value) in headers {
-            if !request_headers.TryAppendWithoutValidation(&HSTRING::from(*name), &HSTRING::from(*value)).unwrap_or(false) {
-                return Err(FetchError::Other(format!("could not set the {name} header")));
-            }
-        }
-        if let Some(body) = json.filter(|b| b.len() > BIG_BODY_BYTES) {
-            let content = (|| {
-                let writer = DataWriter::new()?;
-                writer.WriteBytes(body.as_bytes())?;
-                let content = HttpBufferContent::CreateFromBuffer(&writer.DetachBuffer()?)?;
-                content.Headers()?.SetContentType(&HttpMediaTypeHeaderValue::Create(h!("application/json"))?)?;
-                request.SetContent(&content)
-            })();
-            content.map_err(|e| other("could not set the request body", &e))?;
-        } else if let Some(body) = json {
-            let content = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(body), UnicodeEncoding::Utf8, h!("application/json"))
-                .map_err(|e| other("could not set the request body", &e))?;
-            request.SetContent(&content).map_err(|e| other("could not set the request body", &e))?;
-        }
-        let op = self.http.SendRequestWithOptionAsync(&request, HttpCompletionOption::ResponseHeadersRead).map_err(classify)?;
-        let resp = wait(&op, deadline)?;
-        let wanted = want.and_then(|name| header(&resp, name));
-        let out = read_response(&resp, deadline);
-        let _ = resp.Close();
-        let _ = request.Close();
-        out.map(|r| (r, wanted))
     }
 }
 
@@ -545,7 +457,7 @@ mod cache_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    /// GETs one new URL twice, with a key in `Authorization`, from a server
+    /// GETs one new URL twice from a server
     /// that numbers its answers and adds `headers` to each. Returns the
     /// bodies and how many GETs reached the server.
     fn ask_twice(headers: &'static str) -> (Vec<String>, usize) {
@@ -565,7 +477,7 @@ mod cache_tests {
         let _com = MtaGuard::new();
         let client = Client::new("HihuIsland/test").expect("a client");
         let bodies = (0..2)
-            .map(|_| client.send(Method::Get, &url, &[("Authorization", "Bearer oyzd_test")], None, DEFAULT_TIMEOUT).expect("an answer").body)
+            .map(|_| client.get(&url, DEFAULT_TIMEOUT).expect("an answer").body)
             .collect();
         (bodies, hits.load(Ordering::SeqCst))
     }

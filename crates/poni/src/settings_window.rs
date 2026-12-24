@@ -370,8 +370,6 @@ pub enum Key {
     BackupFolder,
     ReleaseNotes,
     LyricsCredit,
-    AppleMusicToken,
-    AppleMusicHelp,
 }
 
 /// A row's control, at its right end.
@@ -588,17 +586,6 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 ],
             ),
             Block::Group(
-                Some("Apple Music lyrics"),
-                if crate::paths::apple_music_token_path().exists() {
-                    vec![item(Key::AppleMusicToken, "Your token", Some("Saved on this PC; lyrics come from Apple Music first"), Ctl::Button("Remove"))]
-                } else {
-                    vec![
-                        item(Key::AppleMusicToken, "Your token", Some("Copy your Apple Music token, then paste it here"), Ctl::Button("Paste")),
-                        item(Key::AppleMusicHelp, "How to get the token", None, Ctl::Button("Open")),
-                    ]
-                },
-            ),
-            Block::Group(
                 Some("Closed island"),
                 vec![
                     switch(Key::MediaActivity, "Show what's playing", Some("The song and its cover on the closed island"), s.show_media_activity),
@@ -807,7 +794,6 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     item(Key::BackupFolder, "Backups folder", Some("Documents \u{203a} Hihu Island \u{203a} Backups"), Ctl::Button("Open")),
                 ],
             ),
-            Block::Note("Keys saved for this PC (Apple Music) stay out of a backup."),
         ],
     }
 }
@@ -1054,15 +1040,6 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         }
         Key::ReleaseNotes => {
             st.cmd(Command::OpenUrl(crate::version::notes_url()));
-            return;
-        }
-        Key::AppleMusicToken => {
-            let c = if crate::paths::apple_music_token_path().exists() { crate::tray::MenuCmd::AppleMusicForget } else { crate::tray::MenuCmd::AppleMusicToken };
-            st.cmd(Command::Menu(c));
-            return;
-        }
-        Key::AppleMusicHelp => {
-            st.cmd(Command::Menu(crate::tray::MenuCmd::AppleMusicHelp));
             return;
         }
         Key::LyricsCredit => {
@@ -2388,7 +2365,6 @@ mod tests {
                     Key::BackupExport => assert!(st.cmds.contains(&Command::BackupExport)),
                     Key::BackupImport => assert!(st.cmds.is_empty(), "the first press only asks"),
                     Key::BackupFolder => assert!(opens),
-                    Key::AppleMusicToken | Key::AppleMusicHelp => assert!(st.cmds.iter().any(|c| matches!(c, Command::Menu(_)))),
                     _ => assert!(saved, "{:?} didn't save", it.key),
                 }
             }

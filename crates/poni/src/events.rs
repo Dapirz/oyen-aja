@@ -52,19 +52,6 @@ impl EventSink {
     }
 }
 
-/// What Apple Music said about the user's token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppleMusicStatus {
-    /// The token works; Apple's synced lyrics come first from now on.
-    Accepted,
-    /// Apple refuses the token (expired, signed out, copied wrong).
-    Rejected,
-    /// Apple couldn't be reached to check; lookups will try again.
-    Unreachable,
-    /// The token works, but the account gets no lyrics (no subscription?).
-    NoAccess,
-}
-
 #[derive(Clone, Debug)]
 pub enum LyricsResult {
     /// `ruby`: each line's pieces with their readings (empty = none needed).
@@ -111,8 +98,6 @@ pub enum AppEvent {
     Ping(Option<u32>),
     /// The Net speed add-on's last second: bytes a second down and up.
     NetSpeed(u64, u64),
-    /// The outcome of checking or using the user's Apple Music token.
-    AppleMusic(AppleMusicStatus),
     /// Master volume changed (0..=1).
     Volume { level: f32, muted: bool },
     /// The default audio output is another one now (`id` "": none), or with
@@ -175,7 +160,6 @@ impl AppEvent {
             AppEvent::Media(..) => "AppEvent::Media",
             AppEvent::Ping(..) => "AppEvent::Ping",
             AppEvent::NetSpeed(..) => "AppEvent::NetSpeed",
-            AppEvent::AppleMusic(..) => "AppEvent::AppleMusic",
             AppEvent::Power(..) => "AppEvent::Power",
             AppEvent::Fullscreen(..) => "AppEvent::Fullscreen",
             AppEvent::TopWindows(..) => "AppEvent::TopWindows",

@@ -1,4 +1,4 @@
-//! Small secrets on disk (the Apple Music token), sealed with DPAPI so only
+//! Small secrets on disk (the clipboard history), sealed with DPAPI so only
 //! the same Windows user on this PC can read them back. Kept under
 //! `%LOCALAPPDATA%\Hihu\`: never roams, and uninstalling removes it.
 
@@ -14,17 +14,9 @@ pub fn save(path: &Path, secret: &str) -> io::Result<()> {
     poni_core::store::write_bytes_atomic(path, &sealed)
 }
 
-/// The secret at `path`; `None` when there is none or it can't be unsealed
-/// (another user's or another PC's file).
-pub fn load(path: &Path) -> Option<String> {
-    try_load(path).unwrap_or_else(|e| {
-        crate::pwarn!("secret: cannot read {} ({e})", path.display());
-        None
-    })
-}
-
-/// As [`load`], telling no file (`Ok(None)`) from one that's there and can't
-/// be read or unsealed (`Err`), for a caller that would otherwise save over it.
+/// The secret at `path`, telling no file (`Ok(None)`) from one that's there
+/// and can't be read or unsealed (`Err`: another user's or another PC's), for
+/// a caller that would otherwise save over it.
 pub fn try_load(path: &Path) -> io::Result<Option<String>> {
     let sealed = match fs::read(path) {
         Ok(b) => b,

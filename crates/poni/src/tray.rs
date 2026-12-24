@@ -62,10 +62,6 @@ pub enum MenuCmd {
     ToggleAutostart,
     /// "Settings…": the Settings window.
     ShowSettings,
-    /// Apple Music lyrics' token (Settings > Music and lyrics).
-    AppleMusicToken,
-    AppleMusicHelp,
-    AppleMusicForget,
     Quit,
 }
 
@@ -142,10 +138,7 @@ pub fn show_menu(owner: HWND, pt: POINT, items: &[MenuItem]) -> Option<MenuCmd> 
         let _ = DestroyMenu(menu);
         let idx = chosen.0 as usize;
         let cmd = if idx == 0 { None } else { cmds.get(idx - 1).copied() };
-        let launches = matches!(
-            cmd,
-            Some(MenuCmd::ShowSettings | MenuCmd::AppleMusicHelp)
-        );
+        let launches = matches!(cmd, Some(MenuCmd::ShowSettings));
         if !launches && !prev.is_invalid() && prev != owner && IsWindow(prev).as_bool() && GetForegroundWindow() == owner {
             let _ = SetForegroundWindow(prev);
         }

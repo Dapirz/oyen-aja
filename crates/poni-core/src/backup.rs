@@ -1,7 +1,7 @@
 //! A backup of what Hihu keeps, to take to another PC or a fresh Windows:
 //! the settings and the data (tasks, the calendar's events, the Shelf's list,
-//! the Script, the Focus count), in one JSON file. Keys sealed for this PC's
-//! Windows account (Apple Music's) stay out: they can't be read anywhere else.
+//! the Script, the Focus count), in one JSON file. What is sealed for this PC's
+//! Windows account stays out: it can't be read anywhere else.
 
 use crate::settings::Settings;
 use crate::store::Store;

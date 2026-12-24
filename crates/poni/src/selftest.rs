@@ -2268,7 +2268,7 @@ impl SelfTest {
         app.selftest_set_expanded(scene.expanded());
         if matches!(scene, Scene::LyricsOther | Scene::LyricsOtherLooking) {
             app.st.lyrics.other_note = if scene == Scene::LyricsOtherLooking { crate::pages::media::OTHER_LOOKING.into() } else { String::new() };
-            // Offered for LRCLIB's lyrics only (Apple Music has one copy).
+            // Offered for LRCLIB's lyrics only.
             app.st.lyrics.source = "LRCLIB".into();
             // On the lyrics column (the page's right part), where the credit shows.
             let b = app.island_body();

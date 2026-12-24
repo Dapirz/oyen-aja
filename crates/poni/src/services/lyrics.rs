@@ -1,5 +1,4 @@
-//! Synced lyrics from LRCLIB (https://lrclib.net), and from Apple Music when
-//! the user saved their Apple Music token, with a disk cache.
+//! Synced lyrics from LRCLIB (https://lrclib.net), with a disk cache.
 //!
 //! LRCLIB is a free, open lyrics database (no key). One worker thread does
 //! all the work; [`LyricsService::request`] only swaps the queued job and
@@ -9,20 +8,17 @@
 //!
 //! Lookup for a track:
 //! 1. clean the metadata (`lrclib::normalize_query`);
-//! 2. with an Apple Music token: the cache `lyrics\am-<cache_key>.json`, then
-//!    Apple's own synced lyrics (`services::applemusic`); anything short of
-//!    synced lyrics from Apple falls through to LRCLIB;
-//! 3. the disk cache `lyrics\<cache_key>.json` (hits, and misses for 3 days
+//! 2. the disk cache `lyrics\<cache_key>.json` (hits, and misses for 3 days
 //!    unless a better lookup has shipped since: `CacheEntry::LOOKUP`);
-//! 4. `/api/get` with title, artist, album and duration;
-//! 5. `/api/get` without the album;
-//! 6. `/api/search` by title + primary artist, then `lrclib::best_match`
+//! 3. `/api/get` with title, artist, album and duration;
+//! 4. `/api/get` without the album;
+//! 5. `/api/search` by title + primary artist, then `lrclib::best_match`
 //!    (also after a 5xx from `/api/get`; a miss then is retried, not cached);
-//! 7. for a browser tab, `/api/search` again reading the title as
+//! 6. for a browser tab, `/api/search` again reading the title as
 //!    "Artist - Song", then as "Song - Artist" (`lrclib::title_guesses`).
 //!    A 5xx from one search doesn't stop the next.
 //!
-//! A plain-only answer doesn't end steps 4-7: it is kept while the later
+//! A plain-only answer doesn't end steps 3-6: it is kept while the later
 //! steps look for a synced copy of the song.
 //!
 //! Synced lyrics whose recording is much longer or shorter than what plays
@@ -32,8 +28,7 @@
 //! every later request, a descriptive User-Agent, and at most a couple of
 //! delayed retries after network errors.
 
-use crate::events::{AppEvent, AppleMusicStatus, EventSink, LyricsResult};
-use crate::services::applemusic::{AppleMusic, Check, Miss};
+use crate::events::{AppEvent, EventSink, LyricsResult};
 use crate::services::http::{self, Client, FetchError, MtaGuard};
 use crate::state::MediaSession;
 use poni_core::lrclib::{self, LrclibRecord, TrackQuery};
@@ -49,7 +44,6 @@ use pure::{duration_secs, is_fresh, lyrics_for, prune_victims, retry_delay, usab
 // LRCLIB asks apps to say who they are.
 const USER_AGENT: &str = concat!("HihuIsland/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Dapirz/oyen-aja)");
 pub const SOURCE: &str = "LRCLIB";
-const APPLE_SOURCE: &str = "Apple Music";
 /// Minimum gap between two requests to LRCLIB.
 const MIN_GAP: Duration = Duration::from_secs(1);
 /// 429 without a usable `Retry-After`.
@@ -138,13 +132,6 @@ impl LyricsService {
         }
         self.shared.cv.notify_all();
     }
-
-    /// The Apple Music token on disk was saved or removed: the worker reloads
-    /// it, checks it with Apple and reports `AppEvent::AppleMusic`.
-    pub fn apple_token_changed(&self) {
-        self.shared.lock().apple_changed = true;
-        self.shared.cv.notify_all();
-    }
 }
 
 impl Drop for LyricsService {
@@ -170,13 +157,6 @@ struct Job {
     other: bool,
 }
 
-/// What the worker should do next.
-enum Work {
-    Lookup(Job),
-    /// Reload and check the Apple Music token.
-    AppleToken,
-}
-
 #[derive(Default)]
 struct Queue {
     /// The next job; a new request replaces it (latest wins).
@@ -185,8 +165,6 @@ struct Queue {
     retry: Option<(Instant, Job)>,
     /// Track key of the newest request; anything else is stale.
     newest_key: String,
-    /// The Apple Music token was saved or removed (handled before any job).
-    apple_changed: bool,
     shutdown: bool,
 }
 
@@ -234,13 +212,9 @@ fn worker_main(shared: Arc<Shared>, sink: EventSink) {
     let _com = MtaGuard::new();
     let cache_dir = crate::paths::lyrics_cache_dir();
     prune_cache(&cache_dir);
-    let apple = AppleMusic::new();
-    let mut w = Worker { shared, sink, cache_dir, apple, client: None, last_request: None, blocked_until: None, writes: 0 };
-    while let Some(work) = w.next_job() {
-        match work {
-            Work::Lookup(job) => w.process(job),
-            Work::AppleToken => w.apple_token_changed(),
-        }
+    let mut w = Worker { shared, sink, cache_dir, client: None, last_request: None, blocked_until: None, writes: 0 };
+    while let Some(job) = w.next_job() {
+        w.process(job);
     }
 }
 
@@ -248,7 +222,6 @@ struct Worker {
     shared: Arc<Shared>,
     sink: EventSink,
     cache_dir: PathBuf,
-    apple: AppleMusic,
     /// Created on first use; reused so connections are pooled.
     client: Option<Client>,
     /// When the last request to LRCLIB finished.
@@ -260,25 +233,22 @@ struct Worker {
 }
 
 impl Worker {
-    /// Sleep until there is work: a changed Apple Music token first, then a
-    /// queued job or a delayed retry that is due; `None` on shutdown.
-    fn next_job(&self) -> Option<Work> {
+    /// Sleep until there is work: a queued job or a delayed retry that is
+    /// due; `None` on shutdown.
+    fn next_job(&self) -> Option<Job> {
         let mut q = self.shared.lock();
         loop {
             if q.shutdown {
                 return None;
             }
-            if std::mem::take(&mut q.apple_changed) {
-                return Some(Work::AppleToken);
-            }
             if let Some(job) = q.pending.take() {
-                return Some(Work::Lookup(job));
+                return Some(job);
             }
             let timeout = match &q.retry {
                 Some((at, _)) => {
                     let now = Instant::now();
                     if *at <= now {
-                        return q.retry.take().map(|(_, job)| Work::Lookup(job));
+                        return q.retry.take().map(|(_, job)| job);
                     }
                     Some(*at - now)
                 }
@@ -334,79 +304,18 @@ impl Worker {
         // now, so no notify is needed.
     }
 
-    /// The user saved or removed their Apple Music token: reload it and tell
-    /// the UI whether Apple accepts it.
-    fn apple_token_changed(&mut self) {
-        self.apple.reload_token();
-        if !self.apple.has_token() {
-            return;
-        }
-        let shared = self.shared.clone();
-        let live = move || !shared.lock().shutdown;
-        let status = match self.apple.check(&live) {
-            Check::Accepted => AppleMusicStatus::Accepted,
-            Check::Rejected => AppleMusicStatus::Rejected,
-            Check::Unreachable => AppleMusicStatus::Unreachable,
-        };
-        self.sink.send(AppEvent::AppleMusic(status));
-    }
-
     fn lookup(&mut self, job: &Job) -> Result<LyricsResult, Halt> {
         let q = lrclib::normalize_query(&job.query);
         if q.title.trim().is_empty() {
             // Nothing to search for; answer so the UI doesn't sit on "loading".
             return Ok(LyricsResult::NotFound);
         }
-        if self.apple.enabled() {
-            if let Some(result) = self.lookup_apple(job, &q)? {
-                return Ok(result);
-            }
-        }
         self.lookup_lrclib(job, &q)
-    }
-
-    /// Apple Music's synced lyrics; `Ok(None)` hands the song to LRCLIB.
-    fn lookup_apple(&mut self, job: &Job, q: &TrackQuery) -> Result<Option<LyricsResult>, Halt> {
-        let key = format!("am-{}", lrclib::cache_key(q));
-        let (path, cached) = read_cache_for(&self.cache_dir, "am-", q);
-        if let Some(entry) = &cached {
-            if is_fresh(entry, crate::clock::unix_now()) {
-                return Ok(entry.record.as_ref().map(|r| to_result(Some(r), job, APPLE_SOURCE)));
-            }
-        }
-        let (shared, track_key) = (self.shared.clone(), job.track_key.clone());
-        let live = move || {
-            let q = shared.lock();
-            !q.shutdown && q.newest_key == track_key
-        };
-        match self.apple.find(q, &live) {
-            Ok(Some(record)) => {
-                crate::pinfo!("lyrics {key}: synced");
-                self.store(&path, &CacheEntry::new(Some(record.clone()), crate::clock::unix_now()));
-                Ok(Some(to_result(Some(&record), job, APPLE_SOURCE)))
-            }
-            Ok(None) => {
-                crate::pinfo!("lyrics {key}: no synced lyrics on Apple Music");
-                self.store(&path, &CacheEntry::new(None, crate::clock::unix_now()));
-                Ok(None)
-            }
-            Err(Miss::Abandoned) => Err(Halt::Abandoned),
-            Err(miss) => {
-                match miss {
-                    Miss::Rejected => self.sink.send(AppEvent::AppleMusic(AppleMusicStatus::Rejected)),
-                    Miss::NoAccess => self.sink.send(AppEvent::AppleMusic(AppleMusicStatus::NoAccess)),
-                    Miss::Unreachable(why) => crate::pwarn!("lyrics: Apple Music unavailable ({why}); asking LRCLIB"),
-                    Miss::Abandoned => {}
-                }
-                // An expired hit still beats asking LRCLIB.
-                Ok(cached.as_ref().and_then(|e| e.record.as_ref()).map(|r| to_result(Some(r), job, APPLE_SOURCE)))
-            }
-        }
     }
 
     fn lookup_lrclib(&mut self, job: &Job, q: &TrackQuery) -> Result<LyricsResult, Halt> {
         let key = lrclib::cache_key(q);
-        let (path, cached) = read_cache_for(&self.cache_dir, "", q);
+        let (path, cached) = read_cache_for(&self.cache_dir, q);
         if let Some(entry) = &cached {
             if is_fresh(entry, crate::clock::unix_now()) {
                 return Ok(to_result(entry.record.as_ref(), job, SOURCE));
@@ -458,7 +367,7 @@ impl Worker {
             return Ok(LyricsResult::Kept(OTHER_NONE.into()));
         }
         let key = lrclib::cache_key(&q);
-        let (path, cached) = read_cache_for(&self.cache_dir, "", &q);
+        let (path, cached) = read_cache_for(&self.cache_dir, &q);
         let current = cached.as_ref().and_then(|e| e.record.as_ref()).map_or(0, |r| r.id);
         let tried = cached.as_ref().map(|e| e.tried.clone()).unwrap_or_default();
         let mut searches = vec![q.clone()];
@@ -721,19 +630,19 @@ fn read_cache(path: &Path) -> Option<CacheEntry> {
     }
 }
 
-/// The cache file of a song (`prefix` is "" or "am-") and what it holds.
+/// The cache file of a song and what it holds.
 /// A file under the name older versions gave it (the key then included the
 /// song's length in seconds) is renamed to the new one the first time it is
 /// found, with its `tried` list and pick.
-fn read_cache_for(dir: &Path, prefix: &str, q: &TrackQuery) -> (PathBuf, Option<CacheEntry>) {
-    let path = dir.join(format!("{prefix}{}.json", lrclib::cache_key(q)));
+fn read_cache_for(dir: &Path, q: &TrackQuery) -> (PathBuf, Option<CacheEntry>) {
+    let path = dir.join(format!("{}.json", lrclib::cache_key(q)));
     if let Some(entry) = read_cache(&path) {
         return (path, Some(entry));
     }
     if path.exists() {
         return (path, None);
     }
-    let old = dir.join(format!("{prefix}{}.json", lrclib::legacy_cache_key(q)));
+    let old = dir.join(format!("{}.json", lrclib::legacy_cache_key(q)));
     if fs::rename(&old, &path).is_ok() {
         let entry = read_cache(&path);
         return (path, entry);
@@ -754,13 +663,18 @@ fn write_cache(path: &Path, entry: &CacheEntry) {
     }
 }
 
-/// Remove leftovers of interrupted writes and keep the folder bounded
-/// (oldest entries go first).
+/// Remove leftovers of interrupted writes and of the Apple Music lyrics an
+/// older copy cached (`am-*.json`), and keep the folder bounded (oldest
+/// entries go first).
 fn prune_cache(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     let mut files = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with("am-") {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
         match path.extension().and_then(|e| e.to_str()) {
             Some("tmp") => {
                 let _ = fs::remove_file(&path);
@@ -1132,24 +1046,26 @@ mod migrate_tests {
         let entry = CacheEntry { tried: vec![7, 9], ..CacheEntry::new(None, 100) };
         write_cache(&old, &entry);
         // Asked with the length it was saved under: found, and renamed.
-        let (path, found) = read_cache_for(&dir, "", &q(213));
+        let (path, found) = read_cache_for(&dir, &q(213));
         assert_eq!(path, dir.join(format!("{}.json", lrclib::cache_key(&q(0)))));
         assert_eq!(found.unwrap().tried, vec![7, 9]);
         assert!(!old.exists());
         assert!(path.exists());
         // Next time it is simply there, whatever the length (also none).
-        assert!(read_cache_for(&dir, "", &q(0)).1.is_some());
-        assert_eq!(read_cache_for(&dir, "", &q(214)).1.unwrap().tried, vec![7, 9]);
+        assert!(read_cache_for(&dir, &q(0)).1.is_some());
+        assert_eq!(read_cache_for(&dir, &q(214)).1.unwrap().tried, vec![7, 9]);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_prefix_and_a_missing_file_are_kept_apart() {
-        let dir = scratch("prefix");
-        let old = dir.join(format!("am-{}.json", lrclib::legacy_cache_key(&q(213))));
+    fn pruning_drops_the_old_apple_music_copies_only() {
+        let dir = scratch("apple");
+        let (old, kept) = (dir.join(format!("am-{}.json", lrclib::cache_key(&q(213)))), dir.join(format!("{}.json", lrclib::cache_key(&q(213)))));
         write_cache(&old, &CacheEntry::new(None, 100));
-        assert!(read_cache_for(&dir, "", &q(213)).1.is_none());
-        assert!(read_cache_for(&dir, "am-", &q(213)).1.is_some());
+        write_cache(&kept, &CacheEntry::new(None, 100));
+        prune_cache(&dir);
+        assert!(!old.exists());
+        assert!(kept.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

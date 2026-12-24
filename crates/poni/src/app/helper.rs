@@ -8,8 +8,6 @@ const WM_WTSSESSION_CHANGE_: u32 = 0x02B1;
 const WTS_SESSION_LOCK_: usize = 7;
 const WTS_SESSION_UNLOCK_: usize = 8;
 
-/// Steps for copying the Apple Music token (README).
-const APPLE_MUSIC_HELP_URL: &str = "https://github.com/Dapirz/oyen-aja#apple-music-lyrics";
 
 impl App {
     pub(super) fn handle_helper(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
@@ -328,9 +326,6 @@ impl App {
                 // The Settings page's switch follows.
                 crate::autostart::report(self.sink.clone(), None);
             }
-            AppleMusicToken => self.use_apple_music_token(),
-            AppleMusicHelp => shell::open(APPLE_MUSIC_HELP_URL),
-            AppleMusicForget => self.forget_apple_music_token(),
             Quit => {
                 self.quit(0);
                 return;

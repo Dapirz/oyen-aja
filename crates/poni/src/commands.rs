@@ -11,9 +11,6 @@ pub enum MediaCmd {
     Prev,
     /// Seek to absolute position in seconds.
     Seek(f64),
-    /// The pointer reached the progress bar or the back button: get ready
-    /// (Apple Music's own controls are looked up before the press, not during it).
-    Prepare,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +90,4 @@ pub enum Command {
     /// Settings > About > Backup: write one, or put the newest one back.
     BackupExport,
     BackupImport,
-    /// What the tray's menu used to do, from Settings (Apple Music's token).
-    Menu(crate::tray::MenuCmd),
 }
