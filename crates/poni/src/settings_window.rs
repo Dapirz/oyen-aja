@@ -1446,10 +1446,13 @@ fn draw(ui: &mut Ui, st: &mut AppState, section: Section, frame: Frame, light: b
     if wheel != 0.0 {
         sc.to -= wheel * WHEEL_STEP;
     }
+    // As the wheel: only with the pointer over the content.
     if sc.pending != 0.0 {
-        sc.to = (sc.to - sc.pending).clamp(0.0, max_scroll);
+        if ui.hovered(view) {
+            sc.to = (sc.to - sc.pending).clamp(0.0, max_scroll);
+            m.jump(skey, sc.to);
+        }
         sc.pending = 0.0;
-        m.jump(skey, sc.to);
     }
     sc.to = sc.to.clamp(0.0, max_scroll);
     sc.at = m.slide(skey, sc.to, SCROLLING);

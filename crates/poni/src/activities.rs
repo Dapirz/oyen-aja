@@ -72,6 +72,8 @@ const BADGE_GAP: f32 = 6.0;
 /// The countdown before a prayer: the moon, then "Maghrib 10 min" (152,
 /// its words' room), then its OK.
 const PRAYER_W: f32 = 152.0 + PRAYER_OK_ROOM;
+/// What the longest countdowns' words need on top of it.
+const PRAYER_LONG_EXTRA: f32 = 8.0;
 /// The countdown's OK: a small grey pill concentric with the 32 DIP pill's
 /// right end, as a notice's Hide is with the notice's. It puts the
 /// countdown away until the prayer's time (`AppState::prayer_countdown_ok`).
@@ -180,8 +182,9 @@ fn other_activity(st: &AppState) -> Option<Activity> {
 
 pub fn collapsed_mode(st: &AppState) -> Mode {
     // A notice that stays (a new version's) waits under a volume or
-    // brightness change, and shows again after.
-    let waits = st.notice.as_ref().is_some_and(|n| n.stays()) && st.hud.is_some();
+    // brightness change, and shows again after. So does the adzan's, which
+    // lasts as long as the recording: the pop-ups weren't seen all that time.
+    let waits = st.notice.as_ref().is_some_and(|n| n.stays() || n.inline == Some(InlineAction::StopAdzan)) && st.hud.is_some();
     if st.notice.is_some() && !waits {
         Mode::Notice
     } else if let Some(h) = &st.hud {
@@ -310,8 +313,9 @@ fn prayer_countdown_at(st: &AppState) -> Option<i64> {
 }
 
 /// The glow: an orange edge round the island's sides and bottom that
-/// breathes, then fades out by [`GLOW_S`].
-fn draw_glow(ui: &mut Ui, body: Rect, since: f64) {
+/// breathes, then fades out by [`GLOW_S`]. Floating (Pill, Diorama), it goes
+/// round the top too: the island doesn't hang from the edge there.
+fn draw_glow(ui: &mut Ui, st: &AppState, body: Rect, since: f64) {
     let t = (ui.now - since).max(0.0);
     if t >= GLOW_S {
         return;
@@ -320,10 +324,12 @@ fn draw_glow(ui: &mut Ui, body: Rect, since: f64) {
     let fade = (((GLOW_S - t) / 0.8).min(1.0) as f32).max(0.0);
     let a = breathe * fade;
     let r = (body.h / 2.0).min(24.0);
+    let floating = crate::pill::on(st.settings.theme);
     ui.c.clip(body);
     // Soft outside in: wide and faint, then the bright edge.
     for (inset, width, k) in [(5.0, 8.0, 0.12), (2.5, 4.0, 0.3), (1.0, 2.0, 1.0)] {
-        let e = Rect::new(body.x + inset, body.y - 40.0, body.w - 2.0 * inset, body.h + 40.0 - inset);
+        let above = if floating { -inset } else { 40.0 };
+        let e = Rect::new(body.x + inset, body.y - above, body.w - 2.0 * inset, body.h + above - inset);
         ui.c.stroke_rrect(e, (r - inset).max(2.0), GLOW.with_alpha(a * k), width);
     }
     ui.c.unclip();
@@ -412,8 +418,8 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
         // Under what else runs, as a row like a notification's card;
         // alone, a pill of its own.
         Mode::Activity(Activity::Prayer) => match prayer_top(st) {
-            Some((_, g)) => Geom::new(g.w.max(PRAYER_W + 2.0 * CARD_INSET), g.h + PRAYER_ROW_H + CARD_INSET, 24.0),
-            None => Geom::new(PRAYER_W, 32.0, 15.0),
+            Some((_, g)) => Geom::new(g.w.max(prayer_w(st) + 2.0 * CARD_INSET), g.h + PRAYER_ROW_H + CARD_INSET, 24.0),
+            None => Geom::new(prayer_w(st), 32.0, 15.0),
         },
         Mode::Hud(HudTag::Volume) => Geom::new(316.0, 40.0, 19.0),
         Mode::Hud(HudTag::Charging) | Mode::Hud(HudTag::LowBattery) => Geom::new(300.0, 40.0, 19.0),
@@ -434,6 +440,13 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
             Geom::new(rest.w.max(hidden_strip().w), hidden_strip().h, hidden_strip().r)
         }
     }
+}
+
+/// The countdown pill's width: the longest words ("Maghrib in 10:00",
+/// "Berbuka in …", "Iqomah in …") don't fit the usual one and were cut.
+fn prayer_w(st: &AppState) -> f32 {
+    let long = prayer_line(st).is_some_and(|l| ["Maghrib", "Berbuka", "Iqomah"].iter().any(|w| l.starts_with(w)));
+    PRAYER_W + if long { PRAYER_LONG_EXTRA } else { 0.0 }
 }
 
 /// The song shows on the closed island in `m`: alone, or above a pop-up,
@@ -475,7 +488,9 @@ pub fn is_live(m: &Mode, st: &AppState) -> bool {
     let Some(media) = st.media.as_ref() else { return false };
     match m {
         // On battery saver the bars stand still, so no frames are spent on them.
-        Mode::Activity(Activity::Media) | Mode::Activity(Activity::MediaTimer) => media.is_playing() && !st.power.saver,
+        // Music with the timer has no bars: its seconds and ring step on the
+        // timer's one-shot wakes.
+        Mode::Activity(Activity::Media) => media.is_playing() && !st.power.saver,
         _ => false,
     }
 }
@@ -504,6 +519,11 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
     // What runs above a pop-up's row changes on its own as before.
     if let Some(t) = popup_top(m, st).and_then(|(top, _)| next_wake(&top, st)) {
         consider(t);
+    }
+    // A new song's peek ends (stepped aside, the island goes back then). No
+    // frames run for music with the timer, so it wakes for that too.
+    if *m == Mode::Activity(Activity::MediaTimer) {
+        consider(st.ui.peek_until);
     }
     if *m == Mode::Activity(Activity::Media) {
         consider(st.ui.peek_until);
@@ -588,11 +608,14 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     if let Some(top) = popup_top(m, st) {
         draw_popup_stacked(ui, st, m, top, body);
         if let Some(since) = glow_since(m, st) {
-            draw_glow(ui, body, since);
+            draw_glow(ui, st, body, since);
         }
         return;
     }
     if crate::pill::draw(ui, st, m, body) {
+        if let Some(since) = glow_since(m, st) {
+            draw_glow(ui, st, body, since);
+        }
         return;
     }
     match m {
@@ -604,7 +627,7 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
         Mode::Expanded(_) | Mode::Aside => {}
     }
     if let Some(since) = glow_since(m, st) {
-        draw_glow(ui, body, since);
+        draw_glow(ui, st, body, since);
     }
 }
 
@@ -1176,7 +1199,13 @@ fn draw_prayer_stacked(ui: &mut Ui, st: &mut AppState, body: Rect) {
 
 fn card_geom(st: &AppState) -> Geom {
     let top = card_top(st);
-    let w = top.map_or(CARD_MIN_W, |(_, g)| g.w).clamp(CARD_MIN_W, CARD_MAX_W);
+    // Music on top keeps its own width, up to the widest it gets: a long sung
+    // line isn't clipped by the card under it.
+    let max = match top {
+        Some((Mode::Activity(Activity::Media), _)) => crate::pill::media::MAX_W,
+        _ => CARD_MAX_W,
+    };
+    let w = top.map_or(CARD_MIN_W, |(_, g)| g.w).clamp(CARD_MIN_W, max);
     let top_h = top.map_or(CARD_INSET, |(_, g)| g.h);
     Geom::new(w, top_h + CARD_H + CARD_INSET, 24.0)
 }
@@ -1414,6 +1443,27 @@ mod tests {
     }
 
     #[test]
+    fn music_with_the_timer_draws_no_frames_but_wakes_for_a_peek() {
+        let mut st = playing(None);
+        let m = Mode::Activity(Activity::MediaTimer);
+        assert!(!is_live(&m, &st), "nothing moves on it but the seconds");
+        st.ui.peek_until = st.now + 3.0;
+        assert_eq!(next_wake(&m, &st), Some(st.now + 3.0));
+    }
+
+    #[test]
+    fn the_countdown_widens_only_for_the_longest_words() {
+        use poni_core::prayer::Prayer;
+        let pill = Mode::Activity(Activity::Prayer);
+        let (mut st, times) = before_ashar(8 * 60);
+        st.media = None;
+        assert_eq!(geom(&pill, &st).w, PRAYER_W, "Ashar");
+        st.prayer.clock_shift = times.maghrib - 9 * 60 - st.unix;
+        assert_eq!(prayer_countdown(&st).map(|p| p.0), Some(Prayer::Maghrib));
+        assert_eq!(geom(&pill, &st).w, PRAYER_W + PRAYER_LONG_EXTRA);
+    }
+
+    #[test]
     fn a_site_s_notification_sound_is_not_music() {
         let mut st = playing(None);
         assert_eq!(current_activity(&st), Some(Activity::Media));
@@ -1560,6 +1610,12 @@ mod tests {
         // A notice with a time limit still shows over it.
         st.notify(Icon::Bell, palette::GREEN, "Saved", "", 5.0, None);
         st.hud = Some(crate::state::Hud { kind: HudKind::Volume { level: 0.5, muted: false }, until: st.now + 2.0 });
+        assert_eq!(collapsed_mode(&st), Mode::Notice);
+        // The adzan's lasts as long as its recording: it waits too.
+        st.notify(Icon::Moon, palette::GREEN, "Adzan Ashar", "", 200.0, None);
+        st.set_notice_inline(InlineAction::StopAdzan);
+        assert_eq!(collapsed_mode(&st), Mode::Hud(HudTag::Volume));
+        st.hud = None;
         assert_eq!(collapsed_mode(&st), Mode::Notice);
     }
 

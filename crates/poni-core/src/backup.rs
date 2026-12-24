@@ -41,6 +41,16 @@ pub fn read(text: &str) -> Result<Backup, &'static str> {
     Ok(Backup { settings: b.settings.sanitized(), store, ..b })
 }
 
+/// Clipboard history and Screen time delete what they kept, for good, when
+/// switched off: a backup made while one was off doesn't switch it off.
+pub fn keep_collecting(new: &mut Settings, now: &Settings) {
+    for a in [crate::addons::CLIPBOARD, crate::addons::SCREEN_TIME] {
+        if now.addon_on(a.id) {
+            new.set_addon(a.id, true);
+        }
+    }
+}
+
 /// `\\server\share\…`, `//server/…` or a `\\?\UNC\` path.
 fn is_network(path: &str) -> bool {
     let p = path.trim_start();
@@ -55,6 +65,18 @@ pub fn file_name(y: i32, m: u8, d: u8) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_never_switches_off_what_would_delete_its_data() {
+        let mut now = Settings::default();
+        now.set_addon(crate::addons::CLIPBOARD.id, true);
+        let mut new = Settings::default();
+        new.set_addon(crate::addons::CLIPBOARD.id, false);
+        new.set_addon(crate::addons::SCREEN_TIME.id, true);
+        keep_collecting(&mut new, &now);
+        assert!(new.addon_on(crate::addons::CLIPBOARD.id), "on now: stays on");
+        assert!(new.addon_on(crate::addons::SCREEN_TIME.id), "the backup may switch one on");
+    }
 
     #[test]
     fn a_backup_comes_back_whole() {

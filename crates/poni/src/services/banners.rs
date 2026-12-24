@@ -41,6 +41,14 @@ impl Banners {
         }
         // An id that isn't an app's key (an edited file) is never written.
         was.retain(|id, _| id_ok(id));
+        // The damaged file was moved aside: written back now, or the next start
+        // would find none and never put these pop-ups back. No backup copy is
+        // made, so the good one stays.
+        if matches!(outcome, poni_core::store::LoadOutcome::Recovered(_)) && !was.is_empty() {
+            if let Err(e) = poni_core::store::write_json_atomic(&path, &was) {
+                crate::pwarn!("notifications: can't note the pop-ups hidden ({e})");
+            }
+        }
         Banners { was, path, writable: outcome.writable() }
     }
 

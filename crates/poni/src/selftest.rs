@@ -275,6 +275,7 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
             | Scene::IqomahMessage
             | Scene::CountdownMusic
             | Scene::AdzanMusic
+            | Scene::PrayerLong
     );
     if !on {
         st.prayer = PrayerState::default();
@@ -305,7 +306,10 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
     };
     let site = st.prayer_site().expect("the place's site");
     let today = site.local_day(st.unix);
-    let ashar = poni_core::prayer::day_times(&site, today).expect("today's times").ashar;
+    let times = poni_core::prayer::day_times(&site, today).expect("today's times");
+    let ashar = times.ashar;
+    // Long enough before for two digits of minutes.
+    st.settings.prayer.remind_before_min = if scene == Scene::PrayerLong { 15 } else { 10 };
     // PONI_SELFTEST_PRAYER_AT=HH:MM: the Prayer page at that time of
     // Jakarta's day instead (pictures of the night side: the moon on the arc).
     let at = std::env::var("PONI_SELFTEST_PRAYER_AT").ok().filter(|_| scene == Scene::Page(PageKind::Prayer)).and_then(|v| {
@@ -316,6 +320,7 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
         Some(secs) => site.midnight(today) + secs - st.unix,
         // Half a minute after Ashar's adzan, its iqomah counting down.
         None if matches!(scene, Scene::PrayerIqomah | Scene::IqomahMusic | Scene::IqomahMessage) => ashar + 30 - st.unix,
+        None if scene == Scene::PrayerLong => times.maghrib - 12 * 60 - st.unix,
         None => ashar - 8 * 60 - st.unix,
     };
     st.prayer.handled_until = Some(st.prayer_now());
@@ -489,6 +494,9 @@ enum Scene {
     /// A browser's tab playing a song whose lyrics were found, set to show
     /// the title only as a track starts: the compact one-row island, no line.
     BrowserMusic,
+    /// Prayer times: the countdown's longest words, "Maghrib in 11:59",
+    /// whole in a pill a little wider.
+    PrayerLong,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -554,7 +562,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 73] = [
+const SCENES: [Scene; 74] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -655,6 +663,7 @@ const SCENES: [Scene; 73] = [
     Scene::VolumeMusic,
     Scene::CapsTimer,
     Scene::BrowserMusic,
+    Scene::PrayerLong,
 ];
 
 impl Scene {
@@ -727,6 +736,7 @@ impl Scene {
             Scene::VolumeMusic => "volume-over-music".into(),
             Scene::CapsTimer => "caps-over-timer".into(),
             Scene::BrowserMusic => "media-browser-compact".into(),
+            Scene::PrayerLong => "prayer-countdown-long".into(),
         }
     }
 
@@ -2577,6 +2587,8 @@ impl SelfTest {
             let edge = if pill { body.y } else { 0.0 };
             let top = ((edge + 3.0) * scale).round() as i32;
             let [b, g, r, a] = frame.at(cx, top);
+            // Where a prayer countdown's glow tints the island's edge.
+            let glows = matches!(scene, Scene::IqomahMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::PrayerCountdown | Scene::PrayerLong | Scene::PrayerIqomah);
             if self.glass.is_some() {
                 // Glass shows what's under it, so no one ground colour: opaque is
                 // the rule, and smoked glass (no backdrop) lets the screen through.
@@ -2603,8 +2615,6 @@ impl SelfTest {
                 let (px, py) = (((body.x + fw + 1.5) * scale).floor() as i32, ((body.y + body.h / 2.0) * scale).floor() as i32);
                 let [b, g, r, a] = frame.at(px, py);
                 let off = [r, g, b].iter().zip(ground).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
-                // (Not where a prayer countdown's glow tints the edge.)
-                let glows = matches!(scene, Scene::IqomahMusic | Scene::CountdownMusic | Scene::AdzanMusic);
                 checks.push(check(
                     "body-opaque-ground",
                     glows || (a >= 254 && off <= 6),
@@ -2626,7 +2636,8 @@ impl SelfTest {
                 let inside = if pill { ", 3 DIPs inside the floating body" } else { "" };
                 checks.push(check(
                     "body-opaque-ground",
-                    a >= 254 && off <= 6,
+                    // Floating, a countdown's glow goes round the top as well.
+                    (pill && glows) || (a >= 254 && off <= 6),
                     format!("pixel ({cx}, {top}) = rgba({r}, {g}, {b}, {a}), ground rgb{ground:?}{inside}"),
                 ));
             }

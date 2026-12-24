@@ -24,7 +24,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const STORE_VERSION: u32 = 1;
 
@@ -114,12 +114,31 @@ pub fn load_json_lenient<T: DeserializeOwned + Default>(path: &Path) -> (T, Load
 /// No file of ours comes near this; one past it isn't read (nor saved over).
 const MAX_JSON: u64 = 64 << 20;
 
+/// The waits (ms, half a second in all) between tries at a file that's there
+/// but can't be read: at logon a virus scanner or a sync client may hold it
+/// for a moment.
+const READ_RETRY_MS: [u64; 4] = [50, 100, 150, 200];
+
+/// `fs::read`, tried again a few times when the file is there but can't be read.
+fn read_retrying(path: &Path) -> io::Result<Vec<u8>> {
+    let mut waits = READ_RETRY_MS.iter();
+    loop {
+        match fs::read(path) {
+            Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => match waits.next() {
+                Some(&ms) => std::thread::sleep(Duration::from_millis(ms)),
+                None => return Err(e),
+            },
+            read => return read,
+        }
+    }
+}
+
 fn load<T: DeserializeOwned + Default>(path: &Path, lenient: bool) -> (T, LoadOutcome) {
     if fs::metadata(path).is_ok_and(|m| m.len() > MAX_JSON) {
         let msg = format!("{} is too big to be ours; left it untouched and will not save over it", path.display());
         return (T::default(), LoadOutcome::Unreadable(msg));
     }
-    let problem = match fs::read(path) {
+    let problem = match read_retrying(path) {
         Ok(bytes) => match std::str::from_utf8(&bytes) {
             Ok(text) => match parse_json::<T>(text) {
                 Ok(v) => return (v, LoadOutcome::Loaded),
@@ -240,6 +259,29 @@ pub fn backup_path(path: &Path) -> PathBuf {
     sibling(path, ".bak.json")
 }
 
+/// Keep a file that can't be read out of harm's way, under a new name beside
+/// it (`<stem>.corrupt-<unix>[-n].<ext>`), so that saving over `path` loses
+/// nothing. For files this module doesn't load itself (the clipboard's).
+pub fn move_aside(path: &Path) -> io::Result<PathBuf> {
+    set_aside(path, unix_now())
+}
+
+/// Every other file this module may have left of `path`: the backup, a temp
+/// file from an interrupted save and the copies moved aside. For an add-on
+/// switched off, whose data goes.
+pub fn other_copies(path: &Path) -> Vec<PathBuf> {
+    let bak = backup_path(path);
+    let mut out = vec![tmp_path(&bak), bak, tmp_path(path)];
+    out.retain(|p| p.is_file());
+    let stem = sibling(path, ".corrupt-").file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    if let (Some(stem), Ok(entries)) = (stem, fs::read_dir(dir)) {
+        let ext = path.extension();
+        out.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension() == ext && p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with(&stem))));
+    }
+    out
+}
+
 /// Move a damaged file to `<stem>.corrupt-<unix>[-n].json`, never replacing
 /// an earlier copy. The name is reserved with an exclusive create first, so
 /// the rename only ever replaces our own empty placeholder. If the file
@@ -259,8 +301,9 @@ fn set_aside(path: &Path, unix: u64) -> io::Result<PathBuf> {
 }
 
 fn reserve_aside_name(path: &Path, unix: u64) -> io::Result<PathBuf> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("json");
     for n in 0..10_000u32 {
-        let suffix = if n == 0 { format!(".corrupt-{unix}.json") } else { format!(".corrupt-{unix}-{n}.json") };
+        let suffix = if n == 0 { format!(".corrupt-{unix}.{ext}") } else { format!(".corrupt-{unix}-{n}.{ext}") };
         let candidate = sibling(path, &suffix);
         match OpenOptions::new().write(true).create_new(true).open(&candidate) {
             Ok(file) => {
@@ -601,6 +644,44 @@ mod tests {
         assert_eq!(cur, sample(2));
         // No temp files are left behind.
         assert_eq!(names(&d), vec!["store.bak.json".to_string(), "store.json".to_string()]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn writing_back_what_was_recovered_keeps_the_good_backup() {
+        let d = tmpdir("writeback");
+        let p = d.join("store.json");
+        save_json_atomic(&p, &sample(1)).unwrap();
+        save_json_atomic(&p, &sample(2)).unwrap();
+        fs::write(&p, "{ broken").unwrap();
+        let (s, outcome): (Store, _) = load_json(&p);
+        assert!(matches!(outcome, LoadOutcome::Recovered(_)));
+        // As the app does at once: the next start finds the file again.
+        write_json_atomic(&p, &s).unwrap();
+        let (again, outcome): (Store, _) = load_json(&p);
+        assert_eq!((again, outcome), (sample(1), LoadOutcome::Loaded));
+        let (bak, _): (Store, _) = load_json(&backup_path(&p));
+        assert_eq!(bak, sample(1));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_s_other_copies_are_found_and_only_its_own() {
+        let d = tmpdir("copies");
+        let p = d.join("clipboard.bin");
+        for name in ["clipboard.bin", "clipboard.bin.tmp", "clipboard.corrupt-5.json", "screentime.bak.json", "clipboard2.corrupt-5.bin"] {
+            fs::write(d.join(name), "x").unwrap();
+        }
+        let aside = move_aside(&p).unwrap();
+        assert!(aside.file_name().unwrap().to_string_lossy().starts_with("clipboard.corrupt-"));
+        assert_eq!(aside.extension().unwrap(), "bin");
+        let mut got = other_copies(&p);
+        got.sort();
+        let mut want = vec![d.join("clipboard.bin.tmp"), aside];
+        want.sort();
+        assert_eq!(got, want);
+        let s = d.join("screentime.json");
+        assert_eq!(other_copies(&s), vec![d.join("screentime.bak.json")]);
         let _ = fs::remove_dir_all(&d);
     }
 

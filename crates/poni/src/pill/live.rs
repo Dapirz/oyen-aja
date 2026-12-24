@@ -81,9 +81,8 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, a: Activity, body: Rect) -> bool {
 }
 
 /// Whether the collapsed `a` needs ambient frames (`None` = as in Classic).
-/// Nothing in these pills moves on its own; Classic keeps the frame clock
-/// running for music with the timer while the song plays (a leftover from
-/// when that pill had an equalizer), which the Pill one doesn't need.
+/// Nothing in these pills moves on its own: the seconds come on the timer's
+/// one-shot wakes, in Classic too.
 pub fn is_live(a: Activity, _st: &AppState) -> Option<bool> {
     match a {
         Activity::MediaTimer => Some(false),

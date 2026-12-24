@@ -244,6 +244,18 @@ pub fn next_reminder(agenda: &Agenda, tasks: &crate::todo::TaskList, after: i64)
     }
 }
 
+/// The minute reminders are done through once they've been looked at, `now`
+/// (`second` seconds into it) after `done`. A clock put back a second or three
+/// over the minute's turn keeps `done`, so the reminder that just came doesn't
+/// come again; put back further, it counts from the new time.
+pub fn done_through(done: i64, now: i64, second: u8) -> i64 {
+    if now + 1 == done && second >= 57 {
+        done
+    } else {
+        now
+    }
+}
+
 /// When an all-day event's reminder comes: 07:00.
 pub const MORNING: u16 = 7 * 60;
 
@@ -489,6 +501,15 @@ mod tests {
 
     fn ev(every: Every) -> Event {
         Event { id: 1, title: "x".into(), year: 2026, month: 1, day: 31, every, time: None, remind: None }
+    }
+
+    #[test]
+    fn a_clock_nudged_back_repeats_no_reminder() {
+        assert_eq!(done_through(500, 499, 59), 500, "a second or so over the minute");
+        assert_eq!(done_through(500, 499, 30), 499, "half a minute: the new time counts");
+        assert_eq!(done_through(500, 440, 59), 440, "an hour");
+        assert_eq!(done_through(500, 501, 0), 501);
+        assert_eq!(done_through(500, 500, 59), 500);
     }
 
     #[test]

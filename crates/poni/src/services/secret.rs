@@ -17,22 +17,21 @@ pub fn save(path: &Path, secret: &str) -> io::Result<()> {
 /// The secret at `path`; `None` when there is none or it can't be unsealed
 /// (another user's or another PC's file).
 pub fn load(path: &Path) -> Option<String> {
+    try_load(path).unwrap_or_else(|e| {
+        crate::pwarn!("secret: cannot read {} ({e})", path.display());
+        None
+    })
+}
+
+/// As [`load`], telling no file (`Ok(None)`) from one that's there and can't
+/// be read or unsealed (`Err`), for a caller that would otherwise save over it.
+pub fn try_load(path: &Path) -> io::Result<Option<String>> {
     let sealed = match fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            crate::pwarn!("secret: cannot read {} ({e})", path.display());
-            return None;
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
     };
-    match unprotect(&sealed).map(String::from_utf8) {
-        Ok(Ok(s)) => Some(s),
-        Ok(Err(_)) => None,
-        Err(e) => {
-            crate::pwarn!("secret: cannot unseal {} ({e})", path.display());
-            None
-        }
-    }
+    String::from_utf8(unprotect(&sealed)?).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {

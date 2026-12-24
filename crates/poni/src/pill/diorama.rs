@@ -363,14 +363,16 @@ fn ball(rest: f32, now: f64) -> (f32, bool, Option<Moment>) {
 /// the ball is in hand until [`let_go`], from wherever it was, resting or
 /// rolling. Nothing where the resting pill isn't the picture.
 pub fn grab(st: &AppState, x: f32) {
-    let Some(rest) = geom(st) else { return };
+    // The picture's own size: the island is wider by the ping's room.
+    let Some(rest) = picture(st) else { return };
     let m = moment(st);
     let now = st.now;
     let lens = match BALL.with(|b| b.take()) {
         Some(b) => b.at(now).0,
         None => resting(&m).0,
     };
-    let travel = (rest.w - rest.h).max(1.0);
+    // In the pointer's DIPs: the closed island is drawn at its own scale.
+    let travel = ((rest.w - rest.h) * crate::activities::collapsed_scale(&crate::activities::Mode::Idle, st)).max(1.0);
     HELD.with(|h| h.set(Some(Held { from_x: x, from_lens: lens, lens, travel, moved: false, t: now, speed: 0.0, from: m })));
 }
 
@@ -708,6 +710,20 @@ mod tests {
         assert!(night(&st));
         st.local.hour = 21;
         assert_eq!(resting(&moment(&st)), (1.0, abs(21, 45)));
+        settle();
+    }
+
+    #[test]
+    fn the_ball_s_way_is_the_picture_s_at_the_island_s_size() {
+        settle();
+        let mut st = state(10, 8);
+        grab(&st, 500.0);
+        let plain = HELD.with(|h| h.get()).map(|h| h.travel);
+        st.settings.island_scale_pct = 115;
+        settle();
+        grab(&st, 500.0);
+        let bigger = HELD.with(|h| h.get()).map(|h| h.travel);
+        assert_eq!(bigger, plain.map(|t| t * 1.15));
         settle();
     }
 

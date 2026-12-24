@@ -32,7 +32,7 @@ use poni_core::settings::{LockKey, MonitorChoice};
 use poni_core::store::{load_json, save_json_atomic, LoadOutcome, Store};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 use windows::core::{w, Result};
@@ -96,6 +96,10 @@ const REST_TRIM_MS: u32 = 1000;
 /// Clipboard saves: one write at a time, and the newest request wins.
 static CLIP_WRITE: Mutex<()> = Mutex::new(());
 static CLIP_LATEST: AtomicU64 = AtomicU64::new(0);
+/// The newest request that reached the disk, and whether a save failed since
+/// the last try (tried again on the next minute, and on the way out).
+static CLIP_DONE: AtomicU64 = AtomicU64::new(0);
+static CLIP_FAILED: AtomicBool = AtomicBool::new(false);
 /// The same for screentime.json: one write at a time, the newest snapshot wins.
 static SCREEN_WRITE: Mutex<()> = Mutex::new(());
 static SCREEN_LATEST: AtomicU64 = AtomicU64::new(0);
@@ -240,7 +244,14 @@ fn run(selftest_dir: Option<String>) -> Result<i32> {
     let settings = raw_settings.clone().sanitized();
     // Write new files, and write migrated / clamped values back so a
     // migration (e.g. the v2 hover delay) happens once and sticks.
-    if s_out == LoadOutcome::Missing || (settings != raw_settings && s_out.writable()) {
+    // A damaged file was moved aside by the load: what was recovered is written
+    // back at once, or the next start would find none and take the defaults. No
+    // backup copy is made of that, so the good one stays.
+    if matches!(s_out, LoadOutcome::Recovered(_)) {
+        if let Err(e) = poni_core::store::write_json_atomic(&paths::settings_path(), &settings) {
+            pwarn!("saving settings failed: {e}");
+        }
+    } else if s_out == LoadOutcome::Missing || (settings != raw_settings && s_out.writable()) {
         if let Err(e) = save_json_atomic(&paths::settings_path(), &settings) {
             pwarn!("saving settings failed: {e}");
         } else if s_out != LoadOutcome::Missing {
@@ -250,6 +261,11 @@ fn run(selftest_dir: Option<String>) -> Result<i32> {
     let (store, d_out): (Store, _) = load_json(&paths::store_path());
     if let Some(m) = d_out.message() {
         pwarn!("data: {m}");
+    }
+    if matches!(d_out, LoadOutcome::Recovered(_)) {
+        if let Err(e) = poni_core::store::write_json_atomic(&paths::store_path(), &store) {
+            pwarn!("saving data failed: {e}");
+        }
     }
 
     let (tx, rx) = mpsc::channel();
@@ -497,6 +513,9 @@ pub struct App {
     own_clip: Option<String>,
     /// The history's change counter when it was last saved.
     clip_saved: u64,
+    /// The saved history may be saved over (false: it couldn't be read, nor
+    /// moved aside).
+    clip_writable: bool,
     /// Screen time's tracker (None while it's off), and whether its days
     /// changed since they were saved.
     screen: Option<crate::screentime::Tracker>,
@@ -828,6 +847,7 @@ impl App {
             net_meter: None,
             own_clip: None,
             clip_saved: 0,
+            clip_writable: true,
             screen: None,
             screen_dirty: false,
             capture_hidden: None,
@@ -981,6 +1001,11 @@ impl App {
         }
         // Shelf thumbnails load when the Shelf page first draws (pages/shelf.rs sync).
         self.schedule_minute_timer();
+        // Said once: what's added or checked off this run is gone at the next.
+        if !self.store_writable {
+            self.st.now = clock::mono();
+            self.st.notify(Icon::Calendar, palette::ORANGE, "Tasks and calendar won't be saved", "data.json can't be read; restart Hihu to retry", 15.0, None);
+        }
         if let Some(t) = self.selftest.as_mut() {
             t.begin(&mut self.st);
             unsafe { SetTimer(self.hwnd, TIMER_SELFTEST, 50, None) };
@@ -990,6 +1015,8 @@ impl App {
 
     fn shutdown(&mut self) -> i32 {
         self.save_now();
+        self.save_settings();
+        self.flush_clipboard();
         // With Hihu closed, Windows shows its own pop-ups again.
         self.banners.set(&Default::default());
         services::keys::set(self.helper, false, false, false);
@@ -1649,6 +1676,11 @@ impl App {
                 None
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+                if msg == WM_DISPLAYCHANGE {
+                    // Another screen or graphics driver: the GPU may work again.
+                    self.gfx.retry_gpu();
+                    self.request_frame();
+                }
                 self.refresh_monitor();
                 if msg == WM_SETTINGCHANGE {
                     self.glass.app_light = services::apps_use_light_theme();
@@ -1755,6 +1787,7 @@ impl App {
                     WTS_SESSION_LOCK_ => self.session_locked = true,
                     WTS_SESSION_UNLOCK_ => {
                         self.session_locked = false;
+                        self.gfx.retry_gpu();
                         services::keys::reinstall();
                     }
                     _ => {}
@@ -1779,6 +1812,8 @@ impl App {
             WM_QUERYENDSESSION => Some(LRESULT(1)),
             WM_ENDSESSION => {
                 self.save_now();
+                self.save_settings();
+                self.flush_clipboard();
                 // Windows shuts down or signs out: what Hihu took from it goes
                 // back now (its banners, its volume and brightness bar), as Quit does.
                 if wp.0 != 0 && self.selftest.is_none() {
@@ -2201,6 +2236,11 @@ impl App {
             }
             TIMER_MINUTE => {
                 self.schedule_minute_timer();
+                // A clipboard save that failed is tried again, once a minute at most.
+                if CLIP_FAILED.swap(false, Ordering::SeqCst) {
+                    self.clip_saved = u64::MAX;
+                    self.request_frame();
+                }
             }
             TIMER_TRAY => {
                 unsafe {
@@ -2800,10 +2840,14 @@ impl App {
                         self.st.show_hud(HudKind::LowBattery { percent: p.percent }, 4.0);
                     }
                 }
+                // Over a full-screen app the island comes for it now, not at
+                // the next frame's look (half a second of the pop-up late).
+                self.sync_fullscreen_hud();
             }
             AppEvent::Bluetooth { name, connected, battery, audio } => {
                 if self.st.settings.hud_bluetooth {
                     self.st.show_hud(HudKind::Bluetooth { name, connected, battery, audio }, 2.6);
+                    self.sync_fullscreen_hud();
                 }
             }
             AppEvent::Fullscreen(on) => {
@@ -3581,6 +3625,7 @@ impl App {
                 }
                 let before = self.st.settings.clone();
                 self.st.settings = b.settings;
+                poni_core::backup::keep_collecting(&mut self.st.settings, &before);
                 self.st.store = b.store;
                 self.settings_changed(&before);
                 self.save_settings();
@@ -3641,9 +3686,14 @@ impl App {
         // (the ticket moved on) and the delete waits for one that's writing.
         SCREEN_LATEST.fetch_add(1, Ordering::SeqCst);
         let _turn = SCREEN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = std::fs::remove_file(paths::screentime_path()) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                pwarn!("screen time: couldn't delete the counted days ({e})");
+        let path = paths::screentime_path();
+        // The backup and any damaged copy moved aside hold days too.
+        let copies = poni_core::store::other_copies(&path);
+        for p in std::iter::once(path).chain(copies) {
+            if let Err(e) = std::fs::remove_file(p) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    pwarn!("screen time: couldn't delete the counted days ({e})");
+                }
             }
         }
         pinfo!("screen time: stopped");
@@ -3874,8 +3924,25 @@ impl App {
     /// The Clipboard add-on came on (or was on at start): its saved history
     /// back, and its listener on a thread of its own.
     fn clipboard_on(&mut self) {
+        let path = paths::clipboard_path();
+        let read = services::secret::try_load(&path).map_err(|e| e.to_string()).and_then(|j| match j {
+            Some(j) => serde_json::from_str(&j).map_err(|e| e.to_string()),
+            None => Ok(Vec::new()),
+        });
+        self.clip_writable = true;
+        let items: Vec<poni_core::cliphist::ClipItem> = read.unwrap_or_else(|e| {
+            // The next copy would save over it, pins and all: moved aside
+            // first, and where it can't be, nothing is saved this run.
+            match poni_core::store::move_aside(&path) {
+                Ok(aside) => pwarn!("clipboard: can't read the saved history ({e}); moved to {}", aside.display()),
+                Err(why) => {
+                    self.clip_writable = false;
+                    pwarn!("clipboard: can't read the saved history ({e}) or move it aside ({why}); not saving over it");
+                }
+            }
+            Vec::new()
+        });
         let s = &self.st.settings;
-        let items: Vec<poni_core::cliphist::ClipItem> = services::secret::load(&paths::clipboard_path()).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         self.st.clip = poni_core::cliphist::ClipHistory::from_items(items, s.clipboard_max as usize);
         self.clip_saved = self.st.clip.rev();
         // After noting what's saved: copies that expired since leave the file too.
@@ -3914,8 +3981,11 @@ impl App {
         // longer the latest, and the delete waits for any write in progress.
         CLIP_LATEST.fetch_add(1, Ordering::SeqCst);
         let _turn = CLIP_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = services::secret::delete(&paths::clipboard_path()) {
-            if e.kind() != std::io::ErrorKind::NotFound {
+        let path = paths::clipboard_path();
+        // A history moved aside as unreadable goes too.
+        let copies = poni_core::store::other_copies(&path);
+        for p in std::iter::once(path).chain(copies) {
+            if let Err(e) = services::secret::delete(&p) {
                 pwarn!("clipboard: couldn't delete the saved history ({e})");
             }
         }
@@ -3946,6 +4016,9 @@ impl App {
         }
         self.clip_saved = self.st.clip.rev();
         self.clip_schedule();
+        if !self.clip_writable {
+            return;
+        }
         let Ok(json) = serde_json::to_string(&self.st.clip.items()) else { return };
         let path = paths::clipboard_path();
         // One save at a time, newest snapshot wins: a save that is no longer
@@ -3956,12 +4029,39 @@ impl App {
             if CLIP_LATEST.load(Ordering::SeqCst) != ticket {
                 return;
             }
-            if let Err(e) = services::secret::save(&path, &json) {
-                pwarn!("clipboard: couldn't save the history ({e})");
+            match services::secret::save(&path, &json) {
+                Ok(()) => CLIP_DONE.store(ticket, Ordering::SeqCst),
+                Err(e) => {
+                    CLIP_FAILED.store(true, Ordering::SeqCst);
+                    pwarn!("clipboard: couldn't save the history ({e})");
+                }
             }
         });
         if let Err(e) = spawned {
+            CLIP_FAILED.store(true, Ordering::SeqCst);
             pwarn!("clipboard: no thread to save on: {e}");
+        }
+    }
+
+    /// On the way out: the history written right here when its newest save
+    /// isn't known to be on disk (still under way, or failed).
+    fn flush_clipboard(&mut self) {
+        if !self.st.clipboard_on() || !self.clip_writable || self.selftest.is_some() {
+            return;
+        }
+        if self.st.clip.rev() == self.clip_saved && CLIP_DONE.load(Ordering::SeqCst) == CLIP_LATEST.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(json) = serde_json::to_string(&self.st.clip.items()) else { return };
+        // Saves still waiting their turn stand down; one writing is waited for.
+        let ticket = CLIP_LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+        let _turn = CLIP_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        match services::secret::save(&paths::clipboard_path(), &json) {
+            Ok(()) => {
+                CLIP_DONE.store(ticket, Ordering::SeqCst);
+                self.clip_saved = self.st.clip.rev();
+            }
+            Err(e) => pwarn!("clipboard: couldn't save the history ({e})"),
         }
     }
 
@@ -4257,6 +4357,7 @@ impl App {
                 self.st.notice = None;
             }
         }
+        self.st.restore_adzan_notice();
         // Settings > Import asks once more for a few seconds only.
         if self.st.ui.import_armed_until > 0.0 && now >= self.st.ui.import_armed_until {
             self.st.ui.import_armed_until = 0.0;
@@ -4272,7 +4373,9 @@ impl App {
         self.sync_fullscreen_hud();
         // The open page's add-on was switched off: its tab is gone.
         let gone = match self.st.page {
-            PageKind::Prayer => !self.st.prayer_on(),
+            // Switched off, not still on its way: at start its files are being
+            // checked and its places read, and "Last open tab" stays on it.
+            PageKind::Prayer => !self.st.prayer_on() && !self.st.settings.addon_on(poni_core::addons::PRAYER_TIMES.id),
             PageKind::Notifications => !self.st.notifications_on(),
             PageKind::Script => !self.st.script_on(),
             PageKind::Focus => !self.st.focus_on(),
@@ -4299,7 +4402,14 @@ impl App {
             self.run_commands(deferred);
             self.save_clipboard_if_changed();
             self.paint_settings_if_dirty(deferred);
-            self.clock.set_active(self.settings_moving());
+            // `tick` may have brought the island back (a pop-up over the
+            // full-screen app): the clock goes on to draw it. A Settings
+            // window gliding takes every refresh.
+            let moving = self.settings_moving() || !self.fullscreen_hidden;
+            if moving {
+                self.clock.set_divisor(1);
+            }
+            self.clock.set_active(moving);
             self.motion = None;
             self.schedule_wake();
             return;
@@ -5097,6 +5207,7 @@ impl App {
         self.st.ui.glow_until = self.st.now + activities::GLOW_S;
         if adzan {
             self.st.set_notice_inline(InlineAction::StopAdzan);
+            self.st.prayer.adzan_notice = self.st.notice.clone();
         }
         pinfo!("prayer: {} at {}{}", m.prayer.name(), site.hhmm(m.at), if quiet { ", quietly" } else { "" });
     }
@@ -5352,7 +5463,7 @@ impl App {
                 (e.title, line, e.task.then_some(e.id), e.id)
             })
             .collect();
-        self.agenda_done = now;
+        self.agenda_done = poni_core::agenda::done_through(self.agenda_done, now, self.st.local.second);
         // Snoozed ones whose 10 minutes are up, after these (a task checked or
         // an event deleted meanwhile doesn't come back).
         let (back, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.snoozed).into_iter().partition(|s| s.0 <= now);

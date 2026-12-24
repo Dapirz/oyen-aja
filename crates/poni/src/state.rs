@@ -52,6 +52,10 @@ impl PageUiState {
     }
 }
 
+/// Endings of audio and video files: a title with one is a file's name, not
+/// a site's (`MediaSession::is_blip`).
+const MEDIA_EXT: [&str; 13] = ["mp3", "m4a", "flac", "wav", "ogg", "opus", "aac", "wma", "mp4", "mkv", "webm", "avi", "mov"];
+
 impl MediaSession {
     pub fn make_track_key(title: &str, artist: &str, album: &str) -> String {
         format!("{title}\u{1}{artist}\u{1}{album}")
@@ -65,7 +69,9 @@ impl MediaSession {
         let no_artist = self.artist.trim().is_empty();
         let short = self.timeline.has_duration() && self.timeline.duration_s < 20.0;
         let t = self.title.trim();
-        let site = !t.is_empty() && t.contains('.') && !t.contains(' ') && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        // A file played by its name ("track01.mp3") is no site's name.
+        let file = t.rsplit_once('.').is_some_and(|(_, ext)| MEDIA_EXT.iter().any(|m| ext.eq_ignore_ascii_case(m)));
+        let site = !t.is_empty() && t.contains('.') && !t.contains(' ') && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && !file;
         no_artist && (short || site)
     }
 
@@ -430,6 +436,9 @@ pub struct PrayerState {
     pub handled_until: Option<i64>,
     /// The adzan is playing.
     pub adzan: bool,
+    /// Its notice, with the Stop button: put back while it plays when another
+    /// notice took its place or a click took it (`restore_adzan_notice`).
+    pub adzan_notice: Option<Notice>,
     /// OK on the countdown put it away until this prayer's time (UTC
     /// seconds): the closed island shows what it would otherwise (the song
     /// and its sung line) until then. Kept in memory only.
@@ -855,6 +864,16 @@ impl AppState {
         true
     }
 
+    /// While the adzan plays, its notice (and Stop) comes back as soon as no
+    /// other one shows; its copy goes once the adzan has ended or was stopped.
+    pub fn restore_adzan_notice(&mut self) {
+        if !self.prayer.adzan {
+            self.prayer.adzan_notice = None;
+        } else if self.notice.is_none() {
+            self.notice = self.prayer.adzan_notice.clone().filter(|n| self.now < n.until);
+        }
+    }
+
     pub fn cmd(&mut self, c: Command) {
         self.cmds.push(c);
     }
@@ -908,6 +927,27 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_adzan_s_stop_comes_back_until_the_adzan_ends() {
+        let mut st = super::AppState::new(Default::default(), Default::default());
+        st.now = 100.0;
+        st.prayer.adzan = true;
+        st.notify(super::Icon::Moon, st.accent, "Ashar", "", 200.0, None);
+        st.prayer.adzan_notice = st.notice.clone();
+        // Another notice takes its place: it stays until it goes.
+        st.notify(super::Icon::Bell, st.accent, "Other", "", 5.0, None);
+        st.restore_adzan_notice();
+        assert_eq!(st.notice.as_ref().map(|n| n.title.as_str()), Some("Other"));
+        st.notice = None;
+        st.restore_adzan_notice();
+        assert_eq!(st.notice.as_ref().map(|n| n.title.as_str()), Some("Ashar"));
+        // Ended or stopped: it doesn't come back.
+        st.prayer.adzan = false;
+        st.notice = None;
+        st.restore_adzan_notice();
+        assert!(st.notice.is_none() && st.prayer.adzan_notice.is_none());
+    }
+
     #[test]
     fn the_steady_ping_is_the_median_of_the_last_echoes() {
         use super::AppState;
@@ -970,6 +1010,10 @@ mod tests {
         // A short track with its artist is music; a short sound with none isn't.
         assert!(!session("Intro", "Fourtwnty", 15.0, true).is_blip());
         assert!(session("Notification", "", 2.0, true).is_blip());
+        for name in ["track01.mp3", "Intro.FLAC", "clip-2.webm", "video.mov"] {
+            assert!(!session(name, "", 240.0, true).is_blip(), "{name} is a file");
+        }
+        assert!(session("web.whatsapp.com", "", 240.0, true).is_blip());
         // Another song, or the same one again, takes over as before.
         assert!(!song.holds_over(&next));
         assert!(!song.holds_over(&song.clone()));

@@ -35,6 +35,9 @@ const TEXT_END: f32 = 20.0;
 const ACT_INSET: f32 = H / 2.0 - PILL_SMALL / 2.0;
 const ACT_GAP: f32 = 12.0;
 const ACT_MIN_W: f32 = 76.0;
+/// Between the two pills of a notice with a second one (a reminder's "10 min"
+/// left of "Done"), as in Classic.
+const ALSO_GAP: f32 = 6.0;
 /// Over a fill this light the glyph turns dark (white, yellow).
 const LIGHT_FILL: f32 = 0.75;
 
@@ -56,16 +59,23 @@ fn subtitle_style() -> TextStyle {
     TextStyle::footnote().color(palette::TEXT_DIM)
 }
 
-/// What the width depends on: the words on screen and whether a pill sits
-/// beside them. Never the hidden sum (`reveal`), so the pill's size gives
+/// What the width depends on: the words on screen and the pills beside
+/// them. Never the hidden sum (`reveal`), so the pill's size gives
 /// nothing away before Show.
 fn key(n: &Notice) -> u64 {
-    wid(&n.title) ^ wid(&n.title_dim).rotate_left(42) ^ wid(&n.subtitle).rotate_left(21) ^ n.inline.map_or(0, |a| wid(&format!("{a:?}")))
+    wid(&n.title)
+        ^ wid(&n.title_dim).rotate_left(42)
+        ^ wid(&n.subtitle).rotate_left(21)
+        ^ n.inline.map_or(0, |a| wid(&format!("{a:?}")))
+        ^ n.also.map_or(0, |a| wid(&format!("{a:?}")).rotate_left(11))
 }
 
-/// Whole even DIPs, so the centred body's edges stay on whole DIPs.
-fn fit(content: f32) -> f32 {
-    ((content.clamp(MIN_W, MAX_W) / 2.0).ceil() * 2.0).min(MAX_W)
+/// Whole even DIPs, so the centred body's edges stay on whole DIPs. `also`:
+/// what a second pill takes; the widest grows by it, so the words keep the
+/// room they have beside one pill.
+fn fit(content: f32, also: f32) -> f32 {
+    let max = MAX_W + (also / 2.0).ceil() * 2.0;
+    ((content.clamp(MIN_W, max) / 2.0).ceil() * 2.0).min(max)
 }
 
 pub fn geom(st: &AppState) -> Option<Geom> {
@@ -88,7 +98,8 @@ pub fn geom(st: &AppState) -> Option<Geom> {
 fn guess_width(n: &Notice) -> f32 {
     let words = guess(&format!("{} {}", n.title, n.title_dim), 13.0 * 1.05).max(guess(&n.subtitle, 12.0));
     let tail = if n.inline.is_some() { ACT_GAP + ACT_MIN_W + ACT_INSET } else { TEXT_END };
-    fit(TEXT_X + words + tail)
+    let also = if n.inline.is_some() && n.also.is_some() { ALSO_GAP + ACT_MIN_W } else { 0.0 };
+    fit(TEXT_X + words + tail + also, also)
 }
 
 /// About what the UI font's letters take at `size`, erring wide (also how
@@ -161,6 +172,12 @@ fn draw_notice(ui: &mut Ui, st: &AppState, n: &Notice, body: Rect) {
         (a, label, icon, color, ui.pill_width(label, icon.is_some(), true).max(if icon.is_some() { ACT_MIN_W } else { 0.0 }))
     });
 
+    // A second pill left of the first, as wide as its own words.
+    let also = n.also.filter(|_| act.is_some()).map(|a| {
+        let (label, icon, _) = crate::activities::inline_look(st, n, a);
+        (a, label, icon, ui.pill_width(label, icon.is_some(), true))
+    });
+
     // New words: measure them once for `geom` (a DIP of slack so they never
     // trim). A change at rest (Show put the sum in place) asks for one more
     // frame, which follows the new width.
@@ -170,7 +187,8 @@ fn draw_notice(ui: &mut Ui, st: &AppState, n: &Notice, body: Rect) {
     if fk != k {
         let words = crate::activities::notice_title_width(ui, n, &title_st).max(ui.c.measure(&n.subtitle, &sub_st, 2000.0).0);
         let tail = act.as_ref().map_or(TEXT_END, |&(.., w)| ACT_GAP + w + ACT_INSET);
-        fw = fit(TEXT_X + words.ceil() + 1.0 + tail);
+        let beside = also.map_or(0.0, |(.., w)| ALSO_GAP + w);
+        fw = fit(TEXT_X + words.ceil() + 1.0 + tail + beside, beside);
         FIT.with(|f| f.set((k, fw)));
         ui.request_repaint();
     }
@@ -189,8 +207,10 @@ fn draw_notice(ui: &mut Ui, st: &AppState, n: &Notice, body: Rect) {
 
     let inset = h / 2.0 - PILL_SMALL / 2.0;
     let act = act.map(|(a, label, icon, color, w)| (a, label, icon, color, Rect::new(lay.right() - inset - w, cy - PILL_SMALL / 2.0, w, PILL_SMALL)));
+    let also = also.zip(act.map(|(.., r)| r)).map(|((a, label, icon, w), first)| (a, label, icon, Rect::new(first.x - ALSO_GAP - w, cy - PILL_SMALL / 2.0, w, PILL_SMALL)));
     let tx = lay.x + TEXT_X;
-    let text_right = act.as_ref().map_or(lay.right() - TEXT_END, |(.., r)| r.x - ACT_GAP);
+    let left_pill = also.map(|(.., r)| r).or(act.map(|(.., r)| r));
+    let text_right = left_pill.map_or(lay.right() - TEXT_END, |r| r.x - ACT_GAP);
     let tw = (text_right - tx).max(0.0);
     // Baselines about 22 and 37 DIP down the 48, as the spec has them.
     crate::activities::notice_title(ui, n, Rect::new(tx, cy - 17.0, tw, 20.0), title_st);
@@ -206,6 +226,11 @@ fn draw_notice(ui: &mut Ui, st: &AppState, n: &Notice, body: Rect) {
         } else {
             let style = if icon.is_some() { PillStyle::Primary(color) } else { PillStyle::Utility };
             ui.pill(wid("notice.act"), r, label, icon, style);
+        }
+    }
+    if let Some((a, label, icon, r)) = also {
+        if !inline_done(st, n, a) {
+            ui.pill(wid(crate::activities::NOTICE_ALSO_ID), r, label, icon, PillStyle::Utility);
         }
     }
 }
@@ -231,10 +256,21 @@ mod tests {
 
     #[test]
     fn width_stays_between_its_bounds_on_even_dips() {
-        assert_eq!(fit(10.0), MIN_W);
-        assert_eq!(fit(1000.0), MAX_W);
-        assert_eq!(fit(251.2), 252.0);
-        assert_eq!(fit(253.0), 254.0);
+        assert_eq!(fit(10.0, 0.0), MIN_W);
+        assert_eq!(fit(1000.0, 0.0), MAX_W);
+        assert_eq!(fit(251.2, 0.0), 252.0);
+        assert_eq!(fit(253.0, 0.0), 254.0);
+        assert_eq!(fit(1000.0, 82.0), MAX_W + 82.0);
+    }
+
+    #[test]
+    fn a_second_pill_has_its_own_room() {
+        let mut one = money("Task \u{b7} Now \u{b7} 09:00", None);
+        one.inline = Some(InlineAction::TaskDone(1));
+        let mut two = one.clone();
+        two.also = Some(InlineAction::Snooze);
+        assert_ne!(key(&one), key(&two));
+        assert!(guess_width(&two) >= guess_width(&one) + ACT_MIN_W);
     }
 
     #[test]

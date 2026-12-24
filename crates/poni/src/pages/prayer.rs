@@ -21,6 +21,7 @@ use crate::gfx::{TextStyle, Weight};
 use crate::icons::Icon;
 use crate::state::{AppState, CityFile, Locate};
 use crate::ui::{wid, wid_n, PillStyle, Ui, PILL_SMALL};
+use poni_core::addons::Status as AddonStatus;
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::hijri;
 use poni_core::prayer::{self, world, DayTimes, Method, Place, Prayer, PrayerMoment, Site, World};
@@ -117,6 +118,18 @@ pub fn next_wake(st: &AppState) -> Option<f64> {
 }
 
 pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
+    // Open before the add-on is ready: the last open tab at start, while its
+    // files are checked, or one that isn't here yet.
+    if !st.prayer_on() {
+        let hint = match st.addon(poni_core::addons::PRAYER_TIMES.id) {
+            AddonStatus::Downloading { .. } => "Downloading\u{2026}",
+            AddonStatus::Waiting => "Waiting for the internet",
+            AddonStatus::Checking => "Getting ready\u{2026}",
+            _ => "See Add-ons",
+        };
+        super::empty_state(ui, area, Icon::Moon, "Prayer times", hint);
+        return;
+    }
     if st.prayer.picking {
         picker(ui, st, area);
         return;

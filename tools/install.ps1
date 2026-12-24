@@ -44,11 +44,17 @@ if ([HihuQuit]::Close() -gt 0) {
 
 New-Item -ItemType Directory -Force $Dest | Out-Null
 $exe = Join-Path $Dest 'hihu.exe'
-Copy-Item $built $exe -Force
+# Copied beside the old one, then moved over it: a copy cut short leaves the
+# old exe whole.
+Copy-Item $built "$exe.new" -Force
+Move-Item "$exe.new" $exe -Force
 "copied to $exe"
 
+# A registration that fails is reported at the end: the new copy still gets
+# Start with Windows and is started (Hihu was closed for this).
+$identityFailed = $null
 if ($Identity) {
-    & (Join-Path $PSScriptRoot 'identity.ps1') register -ExeDir $Dest
+    try { & (Join-Path $PSScriptRoot 'identity.ps1') register -ExeDir $Dest } catch { $identityFailed = $_ }
 }
 
 # Start with Windows on: start this copy (Hihu itself only repoints a Run
@@ -61,3 +67,4 @@ if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).Hihu) {
 
 Start-Process $exe
 'started'
+if ($identityFailed) { throw "Hihu is installed and started, but the identity package didn't register: $identityFailed" }

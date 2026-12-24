@@ -219,7 +219,9 @@ fn row(st: &AppState, open: Option<PageKind>) -> Vec<PageKind> {
     ordered(st)
         .into_iter()
         .filter(|&p| match p {
-            PageKind::Prayer => st.prayer_on(),
+            // Still loading (switched on, not ready yet), its tab shows while
+            // its page is open.
+            PageKind::Prayer => st.prayer_on() || (open == Some(p) && st.settings.addon_on(poni_core::addons::PRAYER_TIMES.id)),
             PageKind::Clipboard => st.clipboard_on(),
             PageKind::Screentime => st.screentime_on(),
             PageKind::Script => st.script_on(),
@@ -798,6 +800,11 @@ mod tests {
         assert!(content_height(PageKind::Prayer, &st) <= content_height(PageKind::Tasks, &st));
         st.addons.insert("sholat", poni_core::addons::Status::Downloading { done: 1, total: 2 });
         assert!(!tabs(&st).contains(&PageKind::Prayer));
+        // Switched on and on its way, with its page open: the tab stays.
+        st.settings.set_addon("sholat", true);
+        st.page = PageKind::Prayer;
+        assert!(tabs(&st).contains(&PageKind::Prayer));
+        assert_eq!(first_tab(&st), PageKind::Media);
     }
 
     #[test]

@@ -809,6 +809,9 @@ pub struct Gfx {
     gpu_allowed: bool,
     /// GPU failures in a row (a long healthy run forgives earlier ones).
     gpu_failures: u32,
+    /// The GPU is never tried again: forced off, a window that needs none, or
+    /// no DirectComposition here.
+    gpu_never: bool,
     gpu_frames: u32,
     /// The renderer switched (GPU lost or started) since the app last asked.
     renderer_changed: bool,
@@ -960,6 +963,7 @@ impl Gfx {
                 capture: None,
                 captured: Vec::new(),
                 gpu_allowed,
+                gpu_never: !gpu_allowed,
                 gpu_failures: 0,
                 gpu_frames: 0,
                 renderer_changed: false,
@@ -977,6 +981,7 @@ impl Gfx {
     /// changes (the Settings window) needs no graphics device of its own.
     pub fn software_only(mut self) -> Self {
         self.gpu_allowed = false;
+        self.gpu_never = true;
         self
     }
 
@@ -1120,11 +1125,21 @@ impl Gfx {
     fn gpu_failed(&mut self, e: windows::core::Error) {
         self.gpu_failures += 1;
         // DirectComposition missing (Wine, very old systems) won't come back.
+        self.gpu_never |= e.code() == E_NOTIMPL;
         if e.code() == E_NOTIMPL || self.gpu_failures >= 3 {
             self.gpu_allowed = false;
             crate::pinfo!("renderer: software (GPU unavailable: {e})");
         } else {
             crate::pwarn!("GPU renderer failed to start ({e}); retrying");
+        }
+    }
+
+    /// The displays changed or the session was unlocked: a GPU given up on
+    /// after failures gets its tries again.
+    pub fn retry_gpu(&mut self) {
+        if !self.gpu_allowed && !self.gpu_never {
+            self.gpu_allowed = true;
+            self.gpu_failures = 0;
         }
     }
 

@@ -46,7 +46,12 @@ switch ($Action) {
     'register' {
         $exe = Join-Path $ExeDir 'hihu.exe'
         if (-not (Test-Path $exe)) { throw "no hihu.exe in $ExeDir (build it first: cargo build -p poni --release)" }
-        if (Get-Process hihu, poni -ErrorAction SilentlyContinue) { throw 'close Hihu first (tray > Quit), then run this again' }
+        # Only Hihu: a 'poni' running is another vendor's app.
+        if (Get-Process hihu -ErrorAction SilentlyContinue) { throw 'close Hihu first (tray > Quit), then run this again' }
+        # Before the registration there now is removed: without Developer Mode
+        # the new one can't be added.
+        $dev = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
+        if ($dev -ne 1) { throw 'turn Developer Mode on first (Settings > System > For developers), then run this again' }
         $stage = Join-Path $root 'target\identity'
         New-Item -ItemType Directory -Force (Join-Path $stage 'Assets') | Out-Null
         Copy-Item (Join-Path $root 'installer\identity\AppxManifest.xml') $stage -Force
