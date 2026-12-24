@@ -3,7 +3,7 @@
 //! The installer build writes HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
 //! The Microsoft Store build (MSIX) can't: Windows keeps a packaged app's HKCU
 //! writes in a private per-app copy that sign-in never reads. That build uses
-//! the package's startup task instead (installer/msix/AppxManifest.xml), which
+//! the package's startup task instead (in the Store manifest, not in this repo), which
 //! people also see under Settings > Apps > Startup.
 
 use crate::events::{AppEvent, EventSink};
@@ -18,7 +18,7 @@ use windows::Win32::System::Registry::*;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const VALUE: PCWSTR = w!("Hihu");
-/// The StartupTask TaskId in installer/msix/AppxManifest.xml.
+/// The StartupTask TaskId in the Store manifest (not in this repo).
 const TASK_ID: &str = "PoniStartup";
 /// Startup-task calls answer in milliseconds; never let one hang the UI thread.
 const TASK_TIMEOUT: Duration = Duration::from_secs(2);

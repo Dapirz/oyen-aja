@@ -6,7 +6,7 @@
 //!
 //! One low-level keyboard hook (`WH_KEYBOARD_LL`) on the UI thread, there
 //! only while one of those is on. Windows calls it for each key press; it
-//! looks at the key, posts `WM_APP_KEY` to the island for the few it cares
+//! looks at the key, posts `WM_APP_KEY` to the helper window for the few it cares
 //! about, and lets every other key through at once. The volume keys alone
 //! it keeps (and only while the island isn't hidden over a full-screen
 //! app: then Windows shows its own flyout, as nothing of the island's would

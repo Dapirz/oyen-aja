@@ -1,450 +1,273 @@
-# Oyenza Studio architecture
+# Hihu Island architecture
 
-Oyenza Studio is a "living notch" for Windows 10/11: a black island that hangs from the
-top-centre of the screen, shows live activities (media, timers, pop-ups) while
-collapsed, and expands on hover into pages (Music + synced lyrics, Today,
-Shelf, Tasks, Focus, AI and Oyenza, plus the add-ons' Health, IELTS, Notes,
-System, Script, Prayer, Stocks, Caffeine and Downloads pages once they are switched on).
+Hihu Island is a notch for Windows 10/11: a small island at the top of the screen that
+shows what is going on while closed (music and synced lyrics, the focus timer, a prayer
+countdown, pop-ups, notifications) and opens into pages on hover or a click.
 
-It was called Oyen Poni until 0.2.0, and plain Poni before that. The code keeps the
-old short name where people don't see it: the crates (`poni`, `poni-core`), `poni.exe`,
-its folders (`%LOCALAPPDATA%\Programs\Poni`, `%APPDATA%\Poni`), the uninstall key and
-Run value, `Local\Poni.Island`, the Mac bundle id `com.oyenza.poni` and the `PONI_*`
-variables. Changing those would break upgrades and settings, so they stay. New
-crates take the new name (`studio-usage`, `studio-diorama`).
+It is a fork of Oyenza Studio by Jatevo Labs and its contributors (MIT); the credit stays.
+The crates and some internal names are still `poni`, the app's earlier name upstream:
+renaming them would only make upstream fixes harder to cherry-pick. What people see and
+what could collide with another app carries the fork's name: `hihu.exe`, the data
+folders, the mutex, the window classes and the Run value. Windows only.
+
+Keep it light (see AGENTS.md): nothing runs at rest unless its feature is on.
 
 ## Crates
 
 | Crate | What | Builds on |
 |---|---|---|
-| `crates/poni-core` | Pure logic + models: geometry/colour, springs, LRC parsing, LRCLIB URL/JSON, Apple Music lyrics (web-player token, API replies, TTML), romaji under Japanese, Korean and Chinese lyrics (`romanize/`; Japanese kanji come from Windows' reading analyzer, or from Oyenza Studio's own dictionary, `romanize/ja_dict.rs` with `data/ja-readings.dic.zst`, built by `tools/make_ja_dict.py`, which both apps download as the Japanese readings add-on), player metadata fix-ups, Pomodoro, the steps snapshot Oyenza sends (`health.rs`), tasks, shelf, settings, JSON store, SVG path parser, Oyen's face (`oyen/`, a port of the Oyenza app's built face, checked against its Swift port by `oyen/swift_check.rs`), safe file names (`names.rs`), add-ons (`addons.rs`: each add-on's files with their size and SHA-256, and what the Add-ons page says; `sha256.rs` checks them), prayer times (`prayer/`: Adhan's sun math ported from adhan-js, with Kemenag RI's rules for Indonesia, Umm al-Qura for Saudi Arabia and each country's method elsewhere, checked against Kemenag's published 2026 schedule, Oyen Umroh's engine and adhan-js itself; Kemenag's places are `addons/sholat/places.json`; the world's cities are small files on the website, `site/places/1/`, built by `tools/make_world_places.py` and read by `prayer/world.rs`), the Caffeine add-on's numbers (`caffeine.rs`: the drinks by shots and beans or by serving, the curve of the caffeine still in the body, last call and the reminder's time, every number's source in docs/caffeine.md), the System page's arithmetic (`sysmon.rs`: CPU load, per-app usage from two process lists, the process list's binary layout, a minute of history, number formats), the whole PC's power (`power.rs`: the Corsair HXi/RMi and MSI Ai power supplies' USB protocols, decoded from their replies, and the estimate when a PSU doesn't report). **No OS calls** beyond `std` file and socket I/O (`store`, `phonedrop`), so the server's tests run over real sockets anywhere. | any OS (`cargo test -p poni-core`) |
-| `crates/studio-usage` | The AI tab's readers: one per AI coding service behind one contract, heads-up notices from their readings, and inference.oyenza.com's device connect; see [AI usage](#ai-usage). Pure, like poni-core, and built for size. | any OS (`cargo test -p studio-usage`) |
-| `crates/studio-diorama` | The Diorama theme's picture: the resting pill as a small window onto a pixel-art place that keeps the day's hours (a house, a tree, a sky that follows the clock, and a glass ball that rolls from the house to the tree as night falls). `render` turns a `Moment` (the minute, when the sun rises and sets, where the ball is, what the clock says) into the pill's pixels for a `View` (its size and the display's scale); `width` and `H` are the pill's size (`LONG` by 38, about a notch). `Moment::slid` is the place with the ball slid by hand: the time runs on with the ball through the next sunset or sunrise. No clock, no state and no OS calls: the app says what time it is and draws the result as an image (`pill/diorama.rs`), so Windows and the Mac show the same pixels. Pure, with no dependencies, and built for size: it paints once a minute while the pill rests and for the frames of the ball's roll, never in a frame of anything else. | any OS (`cargo test -p studio-diorama`) |
-| `crates/poni` | The Windows app (Win32 + Direct2D + WinRT via `windows` 0.58) | Windows only (`cargo wcheck` / `cargo wbuild` cross from macOS/Linux) |
+| `crates/poni-core` | Logic and models with no Windows calls: settings and the JSON store, springs and frame timing, geometry and theme looks, lyrics (LRC, LRCLIB, Apple Music TTML, romaji in `romanize/`), prayer times (`prayer/`), the Hijri date (`hijri/`), the calendar (`agenda.rs`), tasks, Pomodoro, shelf, clipboard history, Screen time, notifications, the teleprompter, backup, add-ons and their checksums (`addons.rs`, `sha256.rs`). Unit-tested on any OS. | any OS |
+| `crates/studio-diorama` | The Diorama theme's pixel-art picture: a `Moment` and a `View` in, pixels out. No dependencies, no clock, no OS calls. | any OS |
+| `crates/poni` | The app: Win32, Direct2D and WinRT through `windows` 0.58. Its binary is `hihu`. | Windows |
+
+`tools/ja-dict` is a separate little crate that writes the Japanese reading dictionary.
+
+## The app's source (`crates/poni/src`)
+
+| File | What |
+|---|---|
+| `app.rs` | `main_entry`, the message loop, window procedures, `struct App`, start and shutdown, timer ids |
+| `app/placement` | position, DPI, monitors, topmost |
+| `app/input` | the island window's messages, the hit mask |
+| `app/helper` | the helper window, timers, the tray menu |
+| `app/settings_ui` | the Settings window, applying changed settings |
+| `app/backup` | export and import |
+| `app/events` | what services report and what pages ask for |
+| `app/music` | lyrics, media changes, the cover's tint |
+| `app/opening` | hover, expand, collapse, make way for the pointer |
+| `app/lock` | full-screen apps, the island lock |
+| `app/popups` | keys, Windows' own pop-up, microphone, ping, net speed, the script reader |
+| `app/screen_time`, `app/clipboard`, `app/prayers`, `app/agenda`, `app/notices` | those features' side of the app |
+| `app/frame` | `tick`, `frame`, the wake timers |
+| `app/selftest_hooks` | what the self-test drives |
+| `state.rs`, `events.rs`, `commands.rs` | the shared contracts |
+| `activities.rs`, `smoke.rs`, `glass.rs`, `pill/` | the closed island and the themes |
+| `pages/` | the open island, one file per page (`card.rs` is a helper) |
+| `gfx.rs`, `ui.rs`, `island.rs`, `window.rs`, `icons.rs`, `logo.rs`, `clock.rs` | rendering, widgets, the outline, windows and the frame clock |
+| `settings_window.rs`, `settings_host.rs` | the Settings window's content, and its window |
+| `services/` | everything that talks to Windows or the network |
+| `screentime.rs`, `player.rs` | Screen time's tracker; finding the playing app's window |
+| `tray.rs`, `dragdrop.rs`, `shell.rs`, `autostart.rs`, `paths.rs` | OS integration |
+| `plog.rs`, `png.rs`, `version.rs`, `selftest.rs` | log, PNG writer, build label, self-test |
 
 ## Threads and data flow
 
 ```
- services (own threads / COM callbacks)          UI thread (owns everything below)
- ─────────────────────────────────────          ─────────────────────────────────
- media (GSMTC)      ─┐                           App ── AppState (state.rs)
- lyrics (LRCLIB)    ─┤  EventSink.send(AppEvent)  │      ├─ pages/*      draw via Ui, push Commands
- audio (volume)     ─┼──► mpsc + PostMessage ───► │      ├─ activities  collapsed pill content
- bluetooth          ─┤     (WM_APP_EVENT)         │      └─ island       spring-animated outline
- imaging (thumbs)   ─┘                            │
- frame clock thread ── WM_APP_FRAME (display vblank, only while animating)
+ services (own threads, COM/WinRT callbacks)          UI thread (owns everything below)
+ media, lyrics, audio, bluetooth, ...    AppEvent     App ── AppState (state.rs)
+        └── EventSink::send ──── mpsc + WM_APP_EVENT ──►  │    ├─ pages, activities: draw,
+                                                          │    │  push Commands
+ frame clock thread ──────────── WM_APP_FRAME ──────────► │    └─ island: the outline
+                                                          └─ run_commands -> services, shell, disk
 ```
 
-* **Rendering**: `gfx.rs`. The island window is a fixed-size, per-pixel-alpha
-  layered window big enough for the largest island (widest, tallest page plus
-  spring overshoot); the island is drawn centred in it, so a morph never moves
-  or resizes the window and the centre stays on one pixel. Dragged along the
-  top edge (`Settings::island_x`, `poni_core::spot`), the window follows the
-  island until it meets the monitor's edge, and from there the island moves
-  inside the window, kept in by its outline's width as it morphs, so it opens
-  away from the edge (`App::place_surface`, `App::place_island`).
-  * GPU renderer (default): Direct2D on a Direct3D 11 device (hardware, else
-    WARP) draws into a premultiplied flip-model swap chain that
-    DirectComposition shows on the window. The layered window's own bitmap is
-    then an invisible hit mask (alpha 1/255 where the island takes the mouse,
-    0 elsewhere), refreshed at ~30 Hz while the island moves and exactly at
-    rest, so transparent pixels stay click-through.
-  * Software renderer (fallback: no DirectComposition, e.g. Wine; repeated
-    device loss; `PONI_RENDERER=software`): Direct2D in software into a DIB
-    pushed with `UpdateLayeredWindowIndirect`, copying only the rectangle the
-    island covered this frame and last.
-  * Content that fades in or out during a morph is drawn into an offscreen
-    layer and composited (`Canvas::layered`): group opacity, and its text is
-    rasterised once instead of re-hinting while it scales.
-  * All coordinates are **DIPs** (the render target DPI = monitor DPI), in
-    window space: the island body is `Island::body_rect_at(cx)`.
-* **Frame clock**: `window.rs`. A thread waits on the island display's vblank
-  (`IDXGIOutput::WaitForVBlank`; DwmFlush or a steady timer as fallbacks) and
-  posts `WM_APP_FRAME`. Timestamps are phase-locked to the display
-  (`poni_core::frametime`), and each frame is stamped with the vblank it will
-  be shown on, so every animation step is a whole number of refresh periods
-  (smooth at 60, 144 or 240 Hz). A morph that starts from rest advances one
-  refresh on its first frame. Morphs log a `motion` line (frames, fps,
-  hitches, worst gap) for the first 20, then only when frames were dropped.
-* **Idle = no frames**: frames are produced only while the island animates,
-  a page calls `ui.request_anim()`, input arrives, or a live activity is
-  showing. Real motion runs on every vblank; ambient motion on every n-th
-  (the equalizer near 60 fps, a drifting progress bar near 30). Otherwise the
-  frame clock thread is parked and one-shot timers wake the UI for the next
-  visible change (countdown second, HUD expiry, minute tick). The Diorama
-  theme's resting picture is painted with that minute tick, the one the
-  clock already wakes for, and kept as an image until something it shows
-  changes; its glass ball's roll (at sunset, at sunrise and when the theme
-  is picked) asks for about a second and a half of frames, and a slide of
-  it by hand a frame each time the pointer moves and a few tenths of a
-  second more as it rolls on. One thing
-  that can read at rest is the System page's kept minute, and only once the
-  System add-on is on (`Settings::system_history_on`: the add-on, and
-  `system_history`, on by default): a light reading a second, about 0.35 ms
-  of CPU. It rests while the session is locked or the display is off, and on
-  battery saver (`poni_core::sysmon::reads`). The AI tab's heads-up notices,
-  once switched on, also read a few small files every 5 minutes and rest the
-  same way ([AI usage](#ai-usage)). See "Keep it light" in AGENTS.md.
-* **Window**: `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`.
-  It never takes focus on click; text fields temporarily drop NOACTIVATE
-  (`Command::FocusText`) and give focus back afterwards.
-* **Helper window** (hidden): tray icon, AppBar registration (full-screen
-  notifications), `WM_POWERBROADCAST`.
-* **Step aside** (no longer offered: `Settings::sanitized` turns `step_aside`
-  off, so the island stays over maximized windows; the code below is kept,
-  unused, in case it comes back). When on, the
-  full-screen watcher also keeps the app windows whose top edge is at the
-  top of the island's monitor, within 8 DIPs (maximized, snapped or dragged
-  up; one placed lower keeps its title below the island), as
-  `AppEvent::TopWindows`, from the foreground and location WinEvents it
-  already listens to (no polling). Each frame the app checks whether one is
-  under where the island rests (`activities::resting_mode`'s geometry) and,
-  if so, rests as `Mode::Aside`: the Hidden look's invisible strip until the
-  pointer reaches it. Pop-ups, notices and a new song's title still drop
-  down; over a full-screen app the full-screen choice decides.
+The UI thread is the only one that touches `AppState`. Services report with an
+`AppEvent`, the app applies it and asks for a frame (except events for which
+`AppEvent::draws_itself` is true, such as ping: their handler asks only when what shows
+changed). Pages never call services; they push a `Command`, run after the frame.
+
+| Thread | Exists |
+|---|---|
+| `main` (UI, OLE apartment) | always; the full-screen WinEvent hooks and the keyboard hook run on it |
+| `poni-frame-clock` | always; parked unless frames are wanted |
+| `poni-media`, `poni-lyrics`, `poni-audio`, `poni-bluetooth`, `poni-addons` | started by `Services::start`; asleep until something happens |
+| `poni-ping`, `poni-netspeed` | add-on on and someone can see the island (not locked, display on, not hidden by full screen, no battery saver) |
+| `poni-camera` | camera pop-up or privacy dot on |
+| `poni-mic` | privacy dot on |
+| `poni-clip` | Clipboard add-on on |
+| `poni-backdrop` | Glass theme, while the island can be seen and no full-screen app is in front |
+| `poni-thumbs` | from the first Shelf thumbnail |
+| `poni-shell`, `poni-cities`, `poni-location`, `poni-romaji`, `poni-notify-*`, `poni-screen-*`, `poni-clip-save`, `autostart` | for one job, then gone |
+
+Without a thread of their own: the keyboard hook (`services/keys.rs`, installed only
+while a pop-up needs it), the notification listener (Windows calls it; exists only while
+Notifications is on) and Screen time (the foreground hook plus a once-a-minute timer).
+
+The app can be borrowed only once at a time. `with_app` in `app.rs` handles re-entrant
+window messages (from modal loops) by remembering and re-posting them, and anything that
+runs its own loop (drag out, popup menus) goes through `Deferred`, after the borrow ends.
+
+## The frame loop
+
+`FrameClock` (`window.rs`) waits for the island display's vblank
+(`IDXGIOutput::WaitForVBlank`, with `DwmFlush` or a timer as fallbacks) and posts
+`WM_APP_FRAME`. Times are locked to the display (`poni_core::frametime`), and a frame is
+stamped with the vblank it will be shown on, so animation steps are whole refreshes.
+
+`App::frame`: `tick` (expire pop-ups, run due moments), pick the `Mode`, retarget and step
+the `Island` springs (`poni_core::spring`), draw, present, update the hit mask,
+`run_commands`, then decide what comes next:
+
+* **Moving** (outline not settled, content fading, `ui.request_anim`, a page slide, Glass
+  or tint changing, commands waiting): every vblank.
+* **Live** (the equalizer, `activities::is_live`, or `ui.request_live`): every n-th vblank
+  (`ambient_divisor`; music uses the Frame rate setting). Paused while the session is
+  locked or the display is off.
+* **Rest**: the clock parks. `schedule_wake` sets one one-shot timer (`TIMER_WAKE`) for the
+  next visible change (`activities::next_wake`, `pages::next_wake`, a pop-up's end, the
+  timer's second); `TIMER_MINUTE` turns the minute; `TIMER_AGENDA` is the next reminder.
+
+While a full-screen app hides the island nothing is drawn, but `tick` and commands still
+run. 20 s after the island closes (`TIMER_REST`) `Gfx::rest` drops cached resources and a
+second later `Gfx::trim` returns graphics memory to Windows.
+
+## Windows and the mouse
+
+* **Island** (`Hihu.Island`): `WS_EX_LAYERED | TOPMOST | TOOLWINDOW | NOACTIVATE`, so it
+  never takes focus on click; a text field drops NOACTIVATE while it is being typed in
+  (`Ui` asks, `focus_text` / `blur_text` do it). The window is laid out for the largest
+  island and does not move or resize as it morphs; it grows if outgrown. Dragged along
+  the top edge (`Settings::island_x`, `poni_core::spot`), the window follows until it
+  meets the monitor's edge, then the island moves inside it.
+* **Visual** (`Hihu.Visual`, GPU renderer only): click-through window owned by the island
+  that shows the DirectComposition swap chain. The island window then carries only an
+  invisible hit mask (alpha 1/255 where it takes the mouse).
+* **Helper** (`Hihu.Helper`, hidden): tray icon, AppBar full-screen notifications, power
+  and session messages, hotkeys, the keyboard hook's messages.
+* **Settings** (`settings_host.rs`): exists only while open. A borderless layered window
+  with its own software `Gfx`, drawing only when something in it changes.
+
+The hit mask (`hit_mask_for`) is the canvas when open, the notch shape or the floating
+pill when closed, and empty when the island is locked, so clicks pass through.
+
+The software renderer (no DirectComposition, repeated device loss, or
+`PONI_RENDERER=software`) draws into a DIB pushed with `UpdateLayeredWindowIndirect`.
+All drawing coordinates are DIPs. A single instance is kept by the mutex
+`Local\Hihu.Island`. `WM_CLOSE` to the island window quits cleanly; killing the process
+leaves Windows' notification banners and volume bar hidden until the next start.
 
 ## Contracts
 
-### Pages (`crates/poni/src/pages/*.rs`)
+### A page (`pages/*.rs`)
 
 ```rust
 pub fn height(st: &AppState) -> f32;                      // content height in DIPs
-pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect);  // draw + handle input
+pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect);  // draw and handle input
 ```
 
-* `area` is the content rect below the header (x/y absolute in canvas DIPs);
-  its width is `settings.expanded_width - 2*PAD` (default 620 - 36 = 584).
-* Immediate mode: `ui.button(id, rect) -> Resp { hovered, pressed, clicked, rclicked, drag }`.
-  Ids from `wid("name")` / `wid_n("row", i)`; must be unique per frame.
-  A click arrives on the frame after mouse-up (the app repaints automatically).
-* Widgets: `icon_button`, `pill`, `progress_bar` (returns seek fraction),
-  `text_input` / `text_input_row` (return submitted/cancelled), `wheel_in(rect)`.
-* Drawing: `ui.c` is a `Canvas`: `fill_rrect`, `stroke_rrect`, `fill_circle`,
-  `ring`, `arc`, `line`, `text(s, rect, &TextStyle)`, `measure`, `image`
-  (`image_exact` for a picture painted for the very pixels it covers, as
-  Diorama's: drawn unsmoothed), `icon(Icon, rect, color)`, `clip/unclip`,
-  `with_alpha`.
-* Text: `TextStyle::new(size).weight(Weight::Semibold).color(c).center()/.right().tabular().wrap().top()`.
-  Single-line text is ellipsized automatically.
-* Colours: `poni_core::geom::palette` (island is pure black; text is white at
-  0.96 / 0.62 / 0.50, disabled 0.30; accents GREEN, ORANGE, RED, BLUE, CYAN,
-  PURPLE, YELLOW).
-* Type scale: `gfx::ts` (11 / 12 / 13 / 15 / 18 / 30 / 50) via `TextStyle::caption()`,
-  `footnote()`, `body()`, `headline()`, `value()`, `display()`, `hero()`. Nothing below 11.
-* Buttons: `ui.pill(id, rect, label, icon, PillStyle::Utility | Neutral | Primary(c) | UtilityAccent(c))`
-  at `PILL_SMALL` (28) or `PILL_REGULAR` (34) height, `PILL_GAP` 8 apart.
-* AI (`pages/usage.rs`) is a core tab right after Focus (`PageKind::Ai`): a card
-  per AI service on the computer and the Services list; the readings come
-  from `services::usage` through `AppEvent::Usage` into `st.usage`, and the
-  page asks for refreshes, keys and inference.oyenza.com's connect through
-  `Command::Usage`. See [AI usage](#ai-usage).
-* The Settings window, called Advanced settings: every setting in a window of its
-  own, a sidebar of sections (General, Appearance, Island, Music and lyrics, Pop-ups,
-  Tabs, Add-ons, Focus, Prayer times and Caffeine while their add-ons are on, AI usage, Oyenza
-  account, About). The Settings page's last row and the menu's Advanced settings…
-  open it (`Command::OpenSettings`, `MenuCmd::ShowSettings`), and the island closes
-  as it opens (`App::show_settings`), so the open island never sits over it. Its
-  content is shared (`settings_window.rs`, a `View` both apps draw): a section is a
-  list of `Block`s (rows of `Item`s: a switch, a picker, a stepper or a button), and
-  a click comes back as an `Act` that `settings_window::apply` turns into the setting
-  and `Command::SaveSettings`. It draws with the pages' widgets on the same `AppState`
-  (Add-ons draws the Add-ons page itself, Oyenza account the Settings page's
-  account row), light or dark as the system is: its own surfaces from `Surfaces`,
-  everything on them through `look::glass(light)`, which turns the island's white
-  ink dark on the light window. It draws only when its input or what it shows
-  changes (`dirty` from `settings_changed` and the events it shows), never on the
-  frame clock, and closing it drops the window, its renderer and its pixels.
-  On Windows (`settings_host.rs`) it is a borderless layered window with its own
-  software `Gfx` (`Gfx::software_only`), drawn synchronously on its messages
-  (`App::paint_settings`); empty parts of the card move it (`HTCAPTION`), Esc
-  closes it, and `WM_SETTINGCHANGE` rereads light or dark. On the Mac
-  (`mac/settings_host.rs`) it is a real `NSWindow` with the system's title bar
-  buttons over the sidebar (transparent title bar, full-size content view), its
-  view drawn in `drawRect:` (`App::draw_settings`); its commands run with the next
-  frame, empty parts move it (`performWindowDragWithEvent:`), ⌘W closes it, and the
-  menu bar item has Advanced settings… (⌘,).
-* Settings (`pages/settings.rs`) has no tab (`PageKind::tabbed`): the gear right of
-  the tabs opens it, and pressing it again goes back. It has the everyday settings,
-  the ones the tray menu also has, and last, under a line, Advanced settings (the
-  Settings window); a new version's Update sheet takes its rows' place. It changes
-  what the menu changes: settings through `Command::SaveSettings` (applied as a tray
-  change is), Start with Windows through `Command::SetAutostart` (read and set off
-  the UI thread).
-  Its Tabs row takes Music, Today, Shelf, Tasks or Focus off the tab row
-  (`settings.hidden_tabs`, `PageKind::HIDEABLE`): `pages::tabs` leaves them out
-  except while their page is open (a dropped file still opens the Shelf), and
-  `pages::first_tab` is where the island goes when its page leaves the row.
-* Add-ons (`pages/addons.rs`) is the last tab, a "+" (tiles with a plus): one row
-  per add-on the app has (`pages::addons::OFFERED`: every one in
-  `poni_core::addons::ALL` on Windows, Japanese readings on the Mac) with a switch. Switching one flips
-  `settings.addons` through `Command::SaveSettings`; `App::settings_changed` tells
-  `services::addons`, which downloads the files (on) or deletes them (off) and
-  reports through `AppEvent::Addon` into `st.addons`.
-* Prayer (`pages/prayer.rs`) is a tab only while Prayer times is on (`AppState::prayer_on`):
-  the next prayer, today's times, qibla, the sound and the countdown switch, and
-  a place picker. The app (`App::prayer_*`) reads the add-on's `places.json` and asks
-  `services::location` where the PC is (`pages::prayer::located`: the nearest place,
-  the point never saved). Cities abroad are looked up online (`services::cities`,
-  `Command::GetCities` -> `AppEvent::Cities`, a thread per file): the picker asks for
-  the file of the two letters typed, a location away from Kemenag's places for the
-  5-degree squares around it, and both are dropped when done (`st.prayer.cities`).
-  A city picked or found is saved as its own few lines (`settings.prayer.world_place`),
-  so its times need nothing online; and in `tick` turns prayer times that just passed into a notice plus the tone or
-  the adzan (`services::adzan`, WinRT MediaPlayer without media controls).
-  `activities` shows the minutes before each prayer (`Activity::Prayer`).
-* Stocks (`pages/stocks.rs`) is a tab only while the Stocks add-on is on
-  (`AppState::stocks_on`; built in, nothing to download): the IHSG and up to
-  ten IDX stocks as Apple's Stocks lays them out on a Mac, the list on the
-  left (the day's line against the previous close, the price, a change pill
-  that switches between percent, points and market cap) and the picked one
-  on the right (a chart over 1D, 1M, 6M or 1Y that morphs from one line into
-  the next, a scrub under the pointer, the day's numbers), with a search to
-  add a stock and an edit mode to remove and reorder them. The list is
-  `store.stocks` (`poni_core::stocks::Watchlist`); the prices come from
-  oyenza.trade's `/dashboard/api/live/` (`watch`, `names`, `chart`) through
-  `services::stocks`, one thread started the first time the page opens,
-  which asks only while the page is on screen and someone is at the computer
-  (`pages::stocks::watch`, `App::set_stocks_watch`), as often as the answer
-  says a fresher one comes (15 s while IDX trades, 10 minutes while it's
-  shut), with `If-None-Match`. Parsing, formats, the search and the chart's
-  arithmetic are in `poni_core::stocks`; the prices stay in memory
-  (`AppState::stocks`).
-* Caffeine (`pages/caffeine.rs`) is a tab only while the Caffeine add-on is
-  on (`AppState::caffeine_on`; built in, nothing to download): the drinks the
-  person adds, a chart of the caffeine still in the body from 06:00 to 06:00,
-  and the day's last call, the latest time the usual drink can go in and leave
-  at most `bed_limit_mg` (35 mg) at bedtime. An espresso drink is its shots
-  times its beans' mg (`Bean::mg_per_shot`), any other drink servings of a
-  fixed size (`Kind::mg_each`); a drink's time starts at now and moves when its
-  dot is dragged. The drinks are `store.caffeine` (`poni_core::caffeine::Log`,
-  the last 14 days) and the choices `settings.caffeine` (`caffeine::Prefs`);
-  the curve, last call and the reminder's time and words are in
-  `poni_core::caffeine`, with every number's source in docs/caffeine.md. The
-  reminder, 30 minutes before last call, is a notice in `tick` at
-  `caffeine::reminder_at`, nothing running in between. Nothing goes online.
-* Downloads (`pages/downloads.rs`) is a tab only while the Downloader add-on
-  is on and its tools are in place (`AppState::downloader_on`; Windows and
-  the Mac, not in the Microsoft Store build, `autostart::packaged`): a link field,
-  Video or Sound, Download, and the downloads under it with Stop, Open and
-  Show in folder. yt-dlp does the work, with QuickJS-ng for YouTube's
-  JavaScript and a minimal FFmpeg (`tools/build-ffmpeg-min.sh`) to join
-  picture and sound; all three are the add-on's files (`addons/downloader/`
-  and `addons/downloader-mac/`, each app its own builds, docs/downloader.md). `poni_core::ytdlp` has the arguments yt-dlp runs with
-  and what each line it prints means, tested against its real output;
-  `poni_core::ytdlp_info` reads what a link holds, for the preview; and
-  `poni_core::downloads` keeps the jobs (two at once, the rest queued, in
-  memory only) and what the closed island's pill shows while they run
-  (`downloads::Pill`). `services::downloader` starts with the first download
-  and runs one yt-dlp per job with `CREATE_NO_WINDOW` inside a job object (on
-  the Mac, which runs the same file, as the leader of a process group of its
-  own), so Stop or quitting ends yt-dlp and the QuickJS and FFmpeg it
-  started; a thread per job reads its lines into `AppEvent::Download` and
-  ends with it. The app's side (`app_downloads.rs`, and the Mac's twin
-  `mac/app_downloads.rs`) starts queued jobs as places free up and puts
-  finished files, saved to the Downloads folder, on the Shelf.
-* Notifications (`pages/notifications.rs`) is a tab wherever the copy can
-  read notifications (`AppState::notify_can`, the Store copy) until its chip
-  in Settings' tabs row switches it off (`AppState::notifications_on`; on
-  by default, not an add-on): what Windows allows
-  (`AppState::notify_access`, with Allow or Windows settings), the apps
-  that sent a notification since it came on with a switch each, and
-  whether a notice shows who it's from and the message
-  (`settings.notifications`, `poni_core::notifications`). Windows'
-  notification listener (`services::notifications`) needs a package
-  identity, so only the Store copy listens; its NotificationChanged event
-  brings each new notification (no polling), and `pages::notifications::
-  message_notice` turns one from an app that's on into a notice whose Open,
-  or a click on it, opens the app (`shell::open_app`, the Apps folder).
-* IELTS (`pages/ielts.rs`) is a tab only while the IELTS add-on is on
-  (`AppState::ielts_on`; built in, nothing to download): Oyen as an IELTS
-  Speaking examiner through the Oyenza account (catat-server's
-  `/island/ielts/*`). The session is `poni_core::ielts::Coach` in
-  `AppState::ielts`, a state machine the app drives with what happened (a
-  reply, a clip that ended, a tap, the clock, the page coming and going) and
-  that answers with `Effect`s the app carries out (`App::ielts_do`): calls
-  on `services::ielts`'s worker thread (`poni-ielts`, started by the first
-  call, gone once the page is closed with nothing in flight; the PC's Oyenza
-  key read there), Oyen's clips on `services::voice` (WinRT MediaPlayer
-  without media controls, like the adzan), the answer on `services::mic`
-  (WASAPI shared-mode capture on a `poni-mic` thread that exists only while
-  recording, turned into 16 kHz mono WAV by `poni_core::ielts::Downmix`),
-  music paused and played again, and files deleted once used
-  (`%LOCALAPPDATA%\Poni\ielts\`). The page holds the island open while a
-  session runs. The self-test plays one turn against a server of its own on
-  127.0.0.1 (`ielts-turn`). On the Mac the page says it's coming (its audio is
-  `mac/services/{mic,voice}.rs`, wired in next).
-* Timed page changes (an Undo pill lapsing) report their deadline through
-  `pages::next_wake` so the app wakes exactly then instead of polling.
-  `st.accent` = Windows accent (lightened); `st.media_accent()` = album-art colour.
-* Continuous animation: call `ui.request_anim()` while something must move
-  every frame (lyrics scroll, progress bar while playing). Never animate idle.
-* Side effects: push `Command`s (`st.cmd(...)`, `st.media_cmd(...)`, `st.save()`,
-  `st.chime()`, `st.notify(...)`). Never call services from pages.
-* Transient page state lives in `st.ui` (`PageUiState`); add-only requests for
-  new fields go through the lead.
+Add a `PageKind` variant in `pages/mod.rs` (`ALL`, `key`, `title`, `icon`, `content_height`,
+`row`, and `next_wake` if it changes by itself). A page that belongs to an add-on also
+needs its case in `tick`, which leaves the page when the add-on goes off.
 
-### Services (`crates/poni/src/services/*.rs`)
+* Immediate mode: `ui.button(id, rect) -> Resp`; ids from `wid` / `wid_n`, unique per
+  frame. Also `icon_button`, `pill`, `progress_bar`, `text_input_row`, `wheel_in`.
+* Draw with `ui.c` (a `Canvas`); text through `TextStyle` (sizes in `gfx::ts`, nothing
+  under 11); colours from `poni_core::geom::palette`, `st.accent`, `st.media_accent()`.
+* Side effects go through `st.cmd`, `st.media_cmd`, `st.save`, `st.chime`, `st.notify`.
+* `ui.request_anim()` only while something must move; never at rest.
+* Transient state lives in `st.ui` (`PageUiState`).
 
-* `start(sink: EventSink) -> windows::core::Result<Self>`; failures are logged
-  and the feature is skipped. Never panic, never block the UI thread.
-* Talk to the UI only through `sink.send(AppEvent::…)` (see `events.rs`).
-* COM on worker threads: initialise with `CoInitializeEx(None, COINIT_MULTITHREADED)`.
-* WinRT async: call `.get()` only on worker threads.
+### A service (`services/*.rs`)
 
-### Events (`events.rs`) and commands (`commands.rs`)
+* Takes an `EventSink` and returns a handle; dropping it (or its `stop`) ends it. Never
+  panic, never block the UI thread; a failure is logged and the feature is skipped.
+* Talks to the UI only through `sink.send(AppEvent::..)`. A new event gets its variant and
+  `kind` name in `events.rs` and its handling in `app/events`. A new `Command` is added in
+  `commands.rs` and handled by `run_commands`.
+* COM on a worker thread: `CoInitializeEx(None, COINIT_MULTITHREADED)`; call `.get()` on
+  WinRT async only there.
+* Always-on services live in `Services` (`services/mod.rs`). One that belongs to a feature
+  is held by `App` and started and dropped by a `sync_*` function (see `sync_ping`) that
+  is called at start, on a settings change and when presence changes.
 
-`AppEvent` = everything services report. `Command` = everything pages request.
-`app.rs` maps both onto `AppState` and service calls.
+### A setting
 
-## Files
+Add the field to `Settings` (`poni_core::settings`) with its default, and clamp it in
+`sanitized` if a hand edit could break something. To change a default for existing files,
+bump `SETTINGS_VERSION` and migrate there. For a row: a `Key`, its `Item` in `blocks` and
+its case in `apply` (`settings_window.rs`; search finds it by itself). Every change ends
+in `Command::SaveSettings`, and `settings_changed` compares before and after to start or
+stop things. A `Ctl::Menu` row opens a Win32 menu through `Deferred::Pick`.
 
-| File | Owner area |
+### A pop-up or a notice
+
+A pop-up: a `HudKind` in `state.rs`, its `HudTag` (`hud_tag`), drawing and size in
+`activities.rs` (and `pill/hud.rs`), a switch in Settings, then `st.show_hud`,
+`sync_fullscreen_hud` and `request_frame` where the event arrives. The app's own notices
+use `st.notify` or a `Notice` (`show_or_hold` keeps one that comes while a full-screen app
+hides the island). Neither replaces what is running: `popup_top` stacks it under the music
+or timer in every theme.
+
+### An activity (what rests on the closed island)
+
+`Activity` and `current_activity` in `activities.rs`, then its size (`base_geom`), drawing,
+`content_key`, `is_live` (only if it must animate), `next_wake`, and the Pill version in
+`pill/` (optional: a hook returning `None` / `false` falls back to Classic).
+
+### An add-on
+
+A `poni_core::addons::Addon` in `ALL`, its icon in `pages/addons.rs`, what turns it on and
+off in `settings_changed`, and an `AppState` check such as `ping_on`. Off means no thread,
+timer, tab or Settings section, and data it collected is deleted if the feature says so.
+An add-on with no files is just a switch.
+
+## Themes
+
+`Theme`: Classic, Smoke, Glass, Pill, Diorama. Colours per theme are in `poni_core::look`.
+
+| Theme | Where it draws |
 |---|---|
-| `app.rs` | message loop, island state machine, input, timers, commands |
-| `activities.rs` | collapsed modes + their geometry and drawing |
-| `oyen.rs` | Oyen: draws `poni_core::oyen` frames peeking over the island's edge in his theme (idle, beside the clock, in the media pill), and in every theme as the Oyenza tab's icon (`oyen::tab`: he rises into the tab and waves as the island opens, blinks and flicks an ear now and then, watches the pointer over the tab row, hops when his tab is picked) |
-| `pill/*.rs` | the Pill theme (`Theme::Pill`, `look::PILL` with `Shape::Pill`): the island floats `pill::TOP_GAP` below the top edge (`Island::set_floating`); `shape` draws the floating outline, shadow and hit area, `motion` its springs, and one module per surface (`idle`, `status`, `media`, `lyric`, `live`, `hud`, `notice`, `expanded`, `music`) behind hooks in `activities.rs` and `pages` that fall back to Classic's drawing. The Diorama theme (`Theme::Diorama`) is this island too, so `pill::on` is true for both; `diorama` is its resting pill, the app's side of `studio_diorama`'s picture: the moment (the clock, the sun's times, the battery), the glass ball's roll, its slide by hand (`grab`, `slide`, `let_go`; the ball is a widget, `BALL_ID`, that the press handlers on both platforms ask first), the side of the day a hand left it on (`night`, which the whole theme's look follows), and the painting kept between frames |
-| `gfx.rs`, `icons.rs`, `ui.rs`, `island.rs`, `window.rs` | rendering/UI foundation |
-| `state.rs`, `events.rs`, `commands.rs` | shared contracts |
-| `pages/*.rs` | expanded pages |
-| `last_call.rs` | the Caffeine add-on's reminder: the minute it shows (`poni_core::caffeine::reminder_at`, worked out again only when the drinks, the settings or the day change), once a day, as a notice from `tick`; the app's wake time includes it; nothing runs in between |
-| `services/*.rs` | media (Apple Music's own progress slider and back button through UI Automation in `applemusic_ui`: it declines both from Windows' media controls), lyrics/http, audio, bluetooth, fullscreen, clipboard (plain-text read and write for paste and the Apple Music token; nothing watches it), imaging, ielts (the IELTS page's calls, microphone and voice, only while that page is open or a session runs), mic (WASAPI capture, only while recording), notes (Meeting notes: the microphone and the PC's own sound, only while recording; the hand-over to the server, only after Stop until the notes are saved), voice (Oyen's clips, only while one plays), oyenza, power, sound, stocks (the Stocks page's prices from oyenza.trade, only while the page is open), notifications (Notifications: Windows' notification listener, in the Store copy only, event-driven while it is on and Windows allows it), sysstats, usage (the AI tab's readings: each service's own sign-in files and server, only while the tab is open or the heads-up notices are on; see [AI usage](#ai-usage)), sysmon (the System page's readings: each second while the page is open or a game's readout shows, a light reading a second for the kept minute while it's closed; all of it rests while nobody is at the PC, the kept minute also on battery saver; while the page is open on a desktop it also loads NVML for an NVIDIA card's watts and reads a power supply that reports over USB, both closed with the page), psu (that power supply: found among the HID devices by its USB ids, read with requests only, replies matched to them), addons (add-on files: downloaded from their GitHub pre-release, or a tool's own release for the Downloader's yt-dlp and QuickJS-ng, when an add-on is switched on, checked against the size and SHA-256 in `poni_core::addons`, deleted when it is switched off; asleep otherwise), downloader (the Downloader's yt-dlp: one per download, without a window, in a job object that ends it and what it started; nothing between downloads), frames (Show over games' frame count: a real-time event tracing session of the game's Present calls, only while the readout shows; the one-time OK that lets the app read it is `poni.exe --allow-fps <SID>`, run elevated) |
-| `settings_window.rs`, `settings_host.rs` | the Settings window: its sections, rows and drawing (shared with the Mac), and the Windows window that shows them |
-| `dragdrop.rs`, `shell.rs`, `tray.rs`, `autostart.rs` | OS integration |
-| `version.rs` | which build this is for the menu's About line: the version, and from `build.rs` release, test build (commit) or local build, and the day CI built it |
-| `updates.rs` | new versions, the app's side: when to read the update file (`update.json` remembers), the island's notice ("Update available x", Hide), the offer the menu and Settings show, and on Windows the new version's Setup (downloaded first, run with `/S /reopen` now or before the next start); the Update sheet it opens is drawn by `pages/settings.rs` (rules in `poni_core::update`, the read and signature check in `services/update.rs`; docs/updates.md) |
-| `selftest.rs` | `poni.exe --selftest <dir>` scripted screenshots for CI |
+| Classic | `App::frame` paints the notch, `activities.rs` its content |
+| Smoke | Classic in translucent black (`smoke::ground`). `smoke.rs` also has the two-row music island used by Classic, Smoke and Glass (`smoke::two_rows`) |
+| Glass | `services/backdrop.rs` copies the screen under the island, `glass.rs` with `res/glass.hlsl` bends and frosts it (maths in `poni_core::glass`, HDR in `poni_core::hdr`). GPU only, else smoked glass |
+| Pill | floats `pill::TOP_GAP` below the edge; `pill/` through the hooks `pill::geom`, `draw`, `is_live`, `next_wake` |
+| Diorama | the Pill island; its resting pill is `pill/diorama.rs` drawing `studio_diorama`'s picture |
 
 ## Data
 
-* Settings: `%APPDATA%\Poni\settings.json` (created with defaults; tray → "Open settings file", or the Settings window's About).
-* Data (tasks, shelf, focus stats, the Stocks list, the Caffeine drinks): `%APPDATA%\Poni\data.json`. Drinks logged by the old Water page stay in it untouched (`water`).
-* Cache + log: `%LOCALAPPDATA%\Poni\` (`lyrics\*.json`, `poni.log`), plus the Apple Music
-  token sealed with DPAPI (`apple-music-token.bin`) and the web player's public
-  developer token (`apple-music-web.json`).
-* Oyenza (optional): the sign-in, this PC's own key, sealed with DPAPI
-  (`%LOCALAPPDATA%\Poni\oyenza-link.bin`; `oyenza-revoke.bin` while a sign-out
-  still has to reach the server). The worker (`services/oyenza.rs`) asks
-  api.oyenza.app on its own thread, paced by the PC's use and power, and
-  checks the tab's day list every 15 s only while the tab is on screen
-  (`App::set_oyenza_watch`, beside the System page's sampler); words,
-  parsing and cadence are in `poni_core::oyenza`, the tab in `pages/oyenza.rs`.
-  The Today page's days (`GET /island/day?days=35`: today and the next five
-  weeks of Google Calendar's events and the flights from Gmail that the person
-  switched on in oyenza.app) are asked for when Today opens and every 5
-  minutes while it stays (`App::set_today_watch`); reading them, the list's
-  days and rows and each date's dots are in `poni_core::agenda`, the page in
-  `pages/today.rs`, which keeps the stat tiles for a server without the day.
-* AI usage (optional): keys typed into the AI tab and inference.oyenza.com's
-  key, each sealed with DPAPI in its own file
-  (`%LOCALAPPDATA%\Poni\usage-<name>.bin`; on a Mac an owner-only file in
-  `~/Library/Application Support/Poni/`); which services are hidden or added
-  and the notices switch in `settings.json` (`usage`); the readings in memory
-  only. See [AI usage](#ai-usage).
-* Caffeine (once switched on): the drinks in data.json (`store.caffeine`:
-  each one's kind, shots or servings, beans, time and mg, the mg fixed when it
-  was added; the last 14 days, at most 400) and the add-on's choices in
-  settings.json (`settings.caffeine`: bedtime, half-life, the bedtime and day
-  limits, the reminder, the beans the picker starts with). Both stay on the
-  computer; nothing about them is sent.
-* `PONI_HOME` overrides both (the self-test uses it).
+| Where | What |
+|---|---|
+| `%APPDATA%\Hihu\` | `settings.json`, `data.json` (tasks, events, shelf, focus counts, script), `screentime.json`, `banners.json` (Windows' banner settings to put back) |
+| `%LOCALAPPDATA%\Hihu\` | `hihu.log`, `lyrics\`, `addons\`, `clipboard.bin`, `apple-music-token.bin` (both sealed with DPAPI), `apple-music-web.json` |
+| `Documents\Hihu Island\Backups\` | exported backups (settings and data, no secrets) |
 
-## AI usage
+`PONI_HOME` moves all three into one folder (the self-test uses it).
 
-The AI tab (`PageKind::Ai`, a core tab right after Focus) shows how much of
-each AI coding plan on this computer is left (Codex, Claude Code, OpenCode Go,
-Gemini CLI, Antigravity, Cursor, GitHub Copilot, Kimi Code, Z.ai, MiniMax, OpenRouter) and
-the person's inference.oyenza.com balance once they connect it. What it reads,
-service by service, in people's words: [docs/ai-usage.md](docs/ai-usage.md).
+`poni_core::store` writes `<name>.tmp`, flushes, keeps the old file as `<stem>.bak.json`
+and renames over the target. A damaged file is moved to `<stem>.corrupt-<unix>.json` and
+the backup is used; a file that exists but cannot be read is never written over that run.
+Settings load leniently: one bad value goes back to its default, the rest stay. Unknown
+keys from removed features are ignored. Import keeps what was there as
+"Hihu before import" first, and does nothing if that write fails.
 
-* **Readers** (`crates/studio-usage`): one file per service behind the
-  `Provider` contract in its `lib.rs`, all pure, so each is tested on any OS
-  against hand-made answers in `fixtures/<service>/` (loaded only in tests). `wants(dirs)` names what to read first: a file (`Want::File`,
-  refused past its `max`), a log's last lines (`Want::Newest`), a piece of a
-  file too big to read whole (`Want::Range`: Cursor's SQLite store, walked a
-  page at a time, about ten 4 KB pieces a refresh and never the whole file,
-  opened shared for writing, nothing kept between refreshes), a Mac
-  keychain item (`Want::Keychain`) or a key typed into the tab
-  (`Want::Secret`). `next(cx, replies)` gets what was read and the answers so
-  far, and returns more to read (`Step::Read`, at most `MAX_READS` wants a
-  refresh), a request (`Step::Fetch`, at most `MAX_FETCHES` a refresh, none
-  under `Reach::Local`), a program (`Step::Run(Cli)`, at most `MAX_RUNS` a
-  refresh, none under `Reach::Local`: Antigravity's numbers are answered to
-  its own `agy` only, so the reader asks the app to run `agy --version` and
-  `agy -p /usage`; `Cli` is a fixed list, the app knows each command line,
-  and the answer comes back as a `Reply`) or the result (`Step::Done`): a `Snapshot` (plan,
-  masked account, `Window`s with their resets, balance, spend, days) or a
-  `Trouble` the tab says in plain words. The rules at the top of `lib.rs` bind
-  every reader: read only, never refresh another app's sign-in, a sign-in
-  goes only to its own service's server and never into the log, an error or
-  a snapshot, ask as Oyenza Studio (never another app's `User-Agent`), and
-  unknown is not zero. `alerts.rs` turns a service's readings into heads-up
-  notices (near, out, back after a reset); `oyenza.rs` also holds
-  inference.oyenza.com's device connect (start, poll, the read-only `oyis_`
-  key, disconnect). Its test-server variable, `PONI_INFERENCE_URL`, takes
-  `https://` anywhere but plain `http://` only for this computer (`localhost`,
-  `127.0.0.1`, `[::1]`), since the key goes wherever it points.
-* **Built for size**: the readers are their own crate so the release profile
-  can build them at opt-level "s": they parse for moments every few minutes,
-  never in a frame. They use poni-core's dates and SHA-256, and the device
-  code helpers the oyenza.app sign-in uses (`poni_core::oyenza`).
-* **Worker** (`services/usage.rs`, which the Mac app runs too through
-  `#[path]`): one thread, started the first time the tab opens or the notices
-  are switched on (`Services::usage_watch`), that sleeps on a condvar at zero
-  CPU unless `Watch { open, notices }` says someone wants it. It serves the
-  wants (files within their size caps, the Mac keychain through
-  `/usr/bin/security`, sealed secrets), runs the programs a reader asks for
-  (`mac/services/agy.rs`: a process group of its own at lowered priority, in
-  a private folder that goes when the run ends, 30 s at most, output capped
-  and never logged, anything it leaves running ended; it never opens a
-  browser, since that folder comes first on its PATH with an `open` and an
-  `xdg-open` that only note the ask and fail, and `BROWSER` names them too;
-  a run that asks for a sign-in is stopped at once and held until Refresh;
-  only for a look the person is there for, never for the notices alone, and
-  after every other service, `look_order`, so their cards don't wait), makes
-  the requests with an HTTP
-  client of its own (`Client::private`: no redirects, no cookies, no disk
-  cache), keeps the last good snapshot per service, and reports
-  `AppEvent::Usage` into `st.usage` (`UsageState`). The page's commands
-  (`Command::Usage`) reach it as `UsageCmd`: Refresh, SetKey / ClearKey,
-  Connect / CancelConnect / Disconnect; Hide and Show only change
-  `settings.usage`.
-* **Cadence**: the tab opening refreshes at once (at most once per 15 s of
-  reopening), then every 60 s while it stays. A service is asked online only
-  once its `min_gap_s` has passed since its last online ask (the reader's
-  own, from 60 s for inference.oyenza.com to 300 s; docs/ai-usage.md lists
-  them); otherwise the refresh is `Reach::Local`, which services with only
-  online numbers skip. With the
-  notices on and the tab closed: files every 5 minutes, online at most every
-  10. A service that runs a program (`Provider::runs_programs`: Antigravity,
-  whose gap is 15 minutes and counts a run like a request) is never run for
-  the notices: its notices-only look is `Reach::Local`. A service that says
-  Busy waits its Retry-After (else 5 minutes); one
-  that gives no answer waits 1, 2, 5, then 10 minutes.
-* **Rest**: `App::set_usage_watch`, checked each frame beside
-  `set_today_watch`, tells the worker on every change: `open` = the AI tab is
-  on screen, `notices` = `settings.usage.notices` and not on battery saver,
-  both false while the session is locked or the display is off (and in the
-  self-test). With both false nothing runs, and with the notices off (the
-  default) there is no thread until the tab first opens.
-* **Keys and data**: typed keys and the inference key are kept one file per
-  name through `services::secret` (`usage-<name>.bin`: DPAPI on Windows, an
-  owner-only file on the Mac), never in the settings or the log. The readings
-  stay in memory (`st.usage`); `settings.usage` keeps only which services are
-  hidden or added, the notices switch and the near line (`near_pct`, 80).
-* **Page** (`pages/usage.rs`): a card per service with something to show
-  (one not found, or waiting for a key nobody typed, stays off unless the
-  person added it), the Services list (hide, show, typed keys, the inference
-  connect code) and the notices switch; `pages::usage::picture` seeds sample
-  state for the self-test and the Mac renders. Oyen never reacts to usage.
+## Add-on downloads
 
-## Building
+Only Prayer times and Japanese readings have files. `services/addons.rs` downloads them to
+`addons\<id>\<tag>\`, checks each against the size and SHA-256 built into the app, and
+deletes them when switched off. It tries this fork's GitHub releases first, then upstream's
+(`poni_core::addons::RELEASES`). A network failure retries with a growing wait; a wrong
+file is thrown away and not retried until off and on. New files need a new `tag`, a release
+holding them and new sizes and hashes.
+
+Prayer times' cities outside Indonesia are fetched a small file at a time from
+`site/places/1/` in this repository (`poni_core::prayer::world::BASE_URLS`, upstream's site
+as the fallback). So the repository must stay public and that folder must stay put.
+
+## Tests and self-test
+
+`cargo test --workspace --release` runs the unit tests; those in `poni-core` and
+`studio-diorama` run on any OS.
+
+`hihu.exe --selftest <dir>` drives the real app through scripted scenes with fake data and
+writes a screenshot of each and `report.json` with layout and frame-time checks; exit code
+0 means all passed. It keeps its files in `<dir>\home`, starts no services and uses its own
+mutex, so it can run beside the installed copy. `PONI_SELFTEST_*` variables pick the theme,
+DPI, lyrics language and more (the top of `selftest.rs`). `tools/selftest_diff.py` compares
+two runs pixel by pixel.
+
+## Building and installing
 
 ```
-cargo test -p poni-core          # logic tests, any OS
-cargo test -p studio-diorama     # the Diorama theme's picture, any OS
-python3 tools/make_ja_dict.py    # rebuild the Japanese reading dictionary, fixes in tools/ja_dict_fixes.csv (--check compares)
-cargo wcheck                     # type-check the Windows app from macOS/Linux
-cargo wbuild                     # cross-build target/x86_64-pc-windows-gnu/release/poni.exe (needs mingw-w64)
-cargo build -p poni --release    # on Windows (MSVC)
+cargo build -p poni --release        # target\release\hihu.exe (MSVC)
 ```
+
+Windows cannot replace a running exe, so quit a copy running from `target\release` first.
+`.cargo/config.toml` has `wcheck` / `wclippy` / `wbuild` aliases for cross-checking.
+
+* `tools\install.ps1` quits Hihu, copies the build to `%LOCALAPPDATA%\Programs\Hihu` and
+  starts it (`-Identity` the first time, or after the folder changed).
+* `tools\identity.ps1 register | status | unregister` manages the sparse identity package
+  (`installer\identity`) that Notifications needs; Developer Mode, no certificate.
+* `tools\measure_cpu.ps1` measures CPU in cycles.
+* Generators: `make_ja_dict.py`, `make_pinyin.py`, `make_world_places.py`,
+  `make_notices.py`, `make_fonts.py`, `make_hihu_icon.py` in `tools/`.

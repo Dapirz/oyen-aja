@@ -2,7 +2,7 @@
 //! notification listener (`Windows.UI.Notifications.Management`).
 //!
 //! Windows lets only an app with a package identity listen (the capability
-//! is in installer/msix/AppxManifest.xml), so the download from GitHub
+//! is in installer/identity/AppxManifest.xml), so the download from GitHub
 //! offers no Notifications (`AppState::notify_can`). In the Store copy it's
 //! on by default: the page's Allow, or switching it back on in Settings'
 //! tabs row, asks Windows once (its question needs the UI thread); once

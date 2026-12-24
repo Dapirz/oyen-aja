@@ -64,7 +64,7 @@ The crates keep Oyenza's `poni` names; the exe is `hihu.exe`. Close Hihu Island 
 | `crates/studio-diorama` | The Diorama theme's picture, in plain Rust with no dependencies. |
 | `crates/poni` | The app: Win32, Direct2D and WinRT through [windows-rs](https://github.com/microsoft/windows-rs). |
 
-`hihu.exe --selftest <dir>` runs a scripted tour of every state with fake data, writes a screenshot of each, and a `report.json` with layout and timing checks. [ARCHITECTURE.md](ARCHITECTURE.md) explains how the pieces fit (it still describes Oyenza Studio).
+`hihu.exe --selftest <dir>` runs a scripted tour of every state with fake data, writes a screenshot of each, and a `report.json` with layout and timing checks. [ARCHITECTURE.md](ARCHITECTURE.md) explains how the pieces fit.
 
 ## Credits
 
