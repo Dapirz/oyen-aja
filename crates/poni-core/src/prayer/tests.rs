@@ -820,3 +820,18 @@ fn a_place_far_ahead_of_its_sun_gets_its_own_date() {
     let j = jakarta();
     assert_eq!(j.local_day(day_times(&j, day).unwrap().dzuhur), day);
 }
+
+#[test]
+fn the_times_follow_the_persons_own_point() {
+    let list = places();
+    let place = list.find("jakarta").unwrap();
+    let city = place.site().unwrap();
+    let day = parse_day("2026-12-26");
+    let at_city = day_times(&city, day).unwrap();
+    // The place's own point changes nothing.
+    assert_eq!(day_times(&city.clone().at((place.lat, place.lng)), day).unwrap(), at_city);
+    // A quarter of a degree west, the sun is a minute later; nothing but the point moves.
+    let west = city.clone().at((place.lat, place.lng - 0.25));
+    assert_eq!(day_times(&west, day).unwrap().dzuhur - at_city.dzuhur, 60);
+    assert_eq!(Site { lng: city.lng, ..west }, city);
+}

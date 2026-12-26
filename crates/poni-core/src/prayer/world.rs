@@ -99,11 +99,16 @@ pub struct Hit {
     pub order: usize,
 }
 
-/// A latitude and longitude that are on the Earth: NaN, infinity or a
+/// Whether a latitude and longitude are on the Earth: NaN, infinity or a
 /// point past the poles isn't.
+pub(crate) fn on_earth(lat: f64, lng: f64) -> bool {
+    (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lng)
+}
+
+/// A P line's point, when it is one.
 fn point(lat: &str, lng: &str) -> Option<(f64, f64)> {
     let (lat, lng) = (lat.parse::<f64>().ok()?, lng.parse::<f64>().ok()?);
-    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lng)).then_some((lat, lng))
+    on_earth(lat, lng).then_some((lat, lng))
 }
 
 impl World {

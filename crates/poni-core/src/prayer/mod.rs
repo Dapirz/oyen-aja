@@ -29,12 +29,17 @@
 //! tools/make_world_places.py for which country follows which), with
 //! Ashar by the Hanafi shadow where most mosques keep it.
 //!
+//! A place's point is its reference point; with Exact location on, the times
+//! are worked out at the person's own instead ([`Site::at`]), everything else
+//! still the place's.
+//!
 //! Every moment is UTC seconds since 1970 and falls on a whole minute. A
 //! place's own date decides the day, through its clock: one offset all year
 //! for Kemenag's and the Saudi places, the time zone's own (summer time
 //! included) for the world list's.
 
 pub mod adhan;
+mod point;
 pub mod world;
 
 use std::sync::Arc;
@@ -43,6 +48,7 @@ use serde::Deserialize;
 
 use crate::datetime::{civil_from_days, days_from_civil};
 use adhan::{HighLatitudeRule, Params};
+pub use point::{accurate_enough, parse_point, round_point, EXACT_ACCURACY_M};
 pub use world::World;
 
 /// One place in the add-on's place list (`addons/sholat/places.json`).
@@ -400,6 +406,12 @@ pub struct Site {
 }
 
 impl Site {
+    /// The same rules and clock at another point: the person's own, instead
+    /// of the listed place's.
+    pub fn at(self, (lat, lng): (f64, f64)) -> Site {
+        Site { lat, lng, ..self }
+    }
+
     /// Minutes east of UTC on the place's clock at a UTC moment.
     pub fn offset_min(&self, utc: i64) -> i32 {
         self.clock.offset_min(utc)

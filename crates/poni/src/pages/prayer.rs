@@ -7,19 +7,21 @@
 //! lit). Above the arc: Imsak, Terbit and the qibla. Then what happens at
 //! prayer time. "Change" swaps in the place picker: type a kab/kota or any
 //! city in the world (looked up online as you type, two letters' worth at a
-//! time), or go back to following the location. Outside Indonesia the
-//! place's name carries the method its times follow.
+//! time), or go back to following the location. Coordinates pasted there
+//! (as a map gives them) become the exact point the times are for. Outside
+//! Indonesia the place's name carries the method its times follow.
 //!
 //! The countdown ticks once a second while the page is open ([`next_wake`])
 //! and someone is at the PC; nothing runs for it otherwise.
 //!
 //! Times come from `poni_core::prayer`; the place from `settings.prayer`,
-//! found by Windows' location (the app) or picked here.
+//! found by Windows' location (the app) or picked here. With Exact location
+//! on (`settings.prayer.exact`) they're for the person's own point there.
 
 use crate::commands::Command;
 use crate::gfx::{TextStyle, Weight};
 use crate::icons::Icon;
-use crate::state::{AppState, CityFile, Locate};
+use crate::state::{AppState, CityFile, Fix, Locate, Typed};
 use crate::ui::{wid, wid_n, PillStyle, Ui, PILL_SMALL};
 use poni_core::addons::Status as AddonStatus;
 use poni_core::geom::{palette, Color, Point, Rect};
@@ -90,6 +92,9 @@ const FOOT_H: f32 = 28.0;
 const SEARCH_H: f32 = 32.0;
 const RESULT_H: f32 = 26.0;
 const RESULTS: usize = 8;
+/// Following the location, the exact point moves only this far (km) or more:
+/// a fix wanders, and each move is a write.
+const POINT_MOVE_KM: f64 = 0.5;
 const QURAN: &str = "https://quran.oyenza.com";
 /// The picker's row for whose times and Hijri dates, at its bottom.
 const FOLLOW_H: f32 = 28.0;
@@ -179,8 +184,8 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     // ---- Right: Imsak, Terbit and the qibla, then today on its arc.
     let gx = x + left_w + COL_GAP;
     let arc = Rect::new(gx, area.y, area.right() - gx, FOOT_Y);
-    let place_pt = st.prayer.place.as_ref().map(|p| (p.lat, p.lng)).unwrap_or_default();
-    let q = prayer::qibla(place_pt.0, place_pt.1);
+    let (lat, lng) = st.prayer_point().unwrap_or_default();
+    let q = prayer::qibla(lat, lng);
     let info = format!("Imsak {} \u{b7} Terbit {} \u{b7} Qibla {q:.0}\u{b0} {}", site.hhmm(times.imsak), site.hhmm(times.terbit), compass(q));
     let info_style = TextStyle::caption().color(palette::TEXT_DIM);
     // Today's Hijri date at the arc's left, by the calendar followed. Where
@@ -361,11 +366,17 @@ fn method_tag(site: &Site, hanafi: bool) -> Option<String> {
     }
 }
 
-/// How the place was chosen, under its name.
+/// How the place was chosen, under its name, and whether the times are for
+/// the person's exact point there.
 fn place_line(st: &AppState) -> String {
     let p = &st.prayer;
+    let exact = st.exact_point().is_some();
     if st.settings.prayer.follow_location {
         match p.locate {
+            Locate::Found { km } if exact && km > 30.0 => format!("Exact point, city {km:.0} km away"),
+            Locate::Found { .. } if exact => "Your exact location".into(),
+            Locate::Asking if exact => "Exact point, checking location".into(),
+            _ if exact => "Your last exact location".into(),
             Locate::Found { km } if km > 30.0 => format!("Nearest to you, {km:.0} km away"),
             Locate::Found { .. } => "From your location".into(),
             Locate::Asking => "Finding your location".into(),
@@ -375,6 +386,8 @@ fn place_line(st: &AppState) -> String {
         }
     } else if p.suggested {
         "From your time zone".into()
+    } else if exact {
+        "Your exact point".into()
     } else {
         "Picked by you".into()
     }
@@ -390,14 +403,23 @@ fn picker(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let loc_w = ui.pill_width(loc_label, true, true);
     let loc = Rect::new(done.x - 8.0 - loc_w, done.y, loc_w, PILL_SMALL);
     let input = Rect::new(area.x, area.y, loc.x - 12.0 - area.x, SEARCH_H);
-    let resp = ui.text_input_row(wid("prayer.search"), input, &mut st.prayer.query, "Type a city, like Bandung or London", 40, accent, Some(Icon::Moon));
+    // Room for a map's longest: both numbers to 15 decimals.
+    let resp = ui.text_input_row(wid("prayer.search"), input, &mut st.prayer.query, "City, or paste coordinates", 64, accent, Some(Icon::Moon));
+    // Coordinates are placed as they are: no city is searched for.
+    let point = prayer::parse_point(&st.prayer.query).map(prayer::round_point);
+    // Edited since they were placed: that point is forgotten.
+    if st.prayer.typed.as_ref().is_some_and(|t| point != Some(t.point())) {
+        drop_typed(st);
+    }
     // Cities abroad come from the website: the file of the first two letters
-    // typed, asked for once while the picker is open.
-    let file = world::file_for(&world::fold(&st.prayer.query));
-    let typed = st.prayer.found.as_ref().is_some_and(|(q, _)| *q != st.prayer.query);
+    // typed, asked for once while the picker is open. Not before two letters
+    // stand together: coordinates being typed are not sent off.
+    let letters = st.prayer.query.chars().zip(st.prayer.query.chars().skip(1)).any(|(a, b)| a.is_alphabetic() && b.is_alphabetic());
+    let file = world::file_for(&world::fold(&st.prayer.query)).filter(|_| letters && point.is_none());
+    let edited = st.prayer.found.as_ref().is_some_and(|(q, _)| *q != st.prayer.query);
     if let Some(f) = &file {
         // Offline last time: ask again once something new is typed.
-        if typed && matches!(st.prayer.cities.get(f), Some(CityFile::Failed)) {
+        if edited && matches!(st.prayer.cities.get(f), Some(CityFile::Failed)) {
             st.prayer.cities.remove(f);
         }
         if !st.prayer.cities.contains_key(f) {
@@ -413,15 +435,20 @@ fn picker(ui: &mut Ui, st: &mut AppState, area: Rect) {
             _ => None,
         };
         let found = match &st.prayer.places {
-            Some(list) => prayer::search(list, world.as_deref(), &st.prayer.query, RESULTS),
-            None => Vec::new(),
+            Some(list) if point.is_none() => prayer::search(list, world.as_deref(), &st.prayer.query, RESULTS),
+            _ => Vec::new(),
         };
         st.prayer.found = Some((st.prayer.query.clone(), found));
     }
     let found = |st: &AppState, i: usize| st.prayer.found.as_ref().and_then(|f| f.1.get(i)).cloned();
     let count = st.prayer.found.as_ref().map_or(0, |f| f.1.len());
     if resp.submitted {
-        if let Some(p) = found(st, 0) {
+        if let Some(pt) = point {
+            place_point(st, pt);
+            if !st.prayer.picking {
+                return;
+            }
+        } else if let Some(p) = found(st, 0) {
             choose(st, p);
             return;
         }
@@ -438,13 +465,17 @@ fn picker(ui: &mut Ui, st: &mut AppState, area: Rect) {
     }
 
     let top = area.y + SEARCH_H + 12.0;
+    if let Some(pt) = point {
+        point_result(ui, st, area, top, pt);
+        return;
+    }
     if st.prayer.query.trim().is_empty() {
         let hint = match st.prayer.locate {
             Locate::Denied => DENIED_HINT,
             Locate::Unknown => UNKNOWN_HINT,
             Locate::Far { .. } => "No city in the list is near you. Type the nearest one.",
             Locate::Offline => "Couldn't look up the cities near you. Type yours, or try again online.",
-            _ => "Every kab/kota in Kemenag's schedule, and cities all over the world from GeoNames.",
+            _ => "Kab/kota, cities worldwide from GeoNames, or -6.1754, 106.8272 from a map.",
         };
         ui.c.text(hint, Rect::new(area.x, top, area.w, 18.0), &TextStyle::footnote().color(palette::TEXT_DIM));
         if st.prayer.locate == Locate::Denied {
@@ -491,6 +522,38 @@ fn picker(ui: &mut Ui, st: &mut AppState, area: Rect) {
     }
 }
 
+/// The one result for coordinates typed: a click places them. Under it, what
+/// became of that.
+fn point_result(ui: &mut Ui, st: &mut AppState, area: Rect, top: f32, point: (f64, f64)) {
+    let near = st.prayer.places.as_ref().and_then(|l| l.nearest(point.0, point.1)).filter(|(_, km)| *km <= prayer::KEMENAG_NEAR_KM);
+    let about = match near {
+        Some((place, _)) => format!("near {}", place.label),
+        None => format!("{:.4}, {:.4}", point.0, point.1),
+    };
+    let r = Rect::new(area.x, top, area.w, RESULT_H);
+    let wash = Rect::new(r.x - 8.0, r.y, r.w + 8.0, r.h);
+    let b = ui.button(wid("prayer.point"), wash);
+    if b.hovered || b.pressed {
+        let card = super::card::pill_card(st, area);
+        super::card::fill_box(ui, card, wash, 8.0, Color::white(if b.pressed { 0.10 } else { 0.06 }));
+    }
+    let label = "Exact point";
+    let lw = ui.c.measure(label, &TextStyle::body(), r.w).0.ceil();
+    ui.c.text(label, Rect::new(r.x, r.y, lw + 2.0, r.h), &TextStyle::body());
+    let dim = TextStyle::footnote().color(palette::TEXT_DIM);
+    ui.c.text(&about, Rect::new(r.x + lw + 10.0, r.y, r.w - lw - 10.0, r.h), &dim);
+    let line = match st.prayer.typed {
+        Some(Typed::Looking(_)) => "Looking up the cities near it\u{2026}".to_string(),
+        Some(Typed::Offline(..)) => "Couldn't look up the cities near it. Check the connection.".to_string(),
+        Some(Typed::Far(..)) => format!("No listed city is within {:.0} km of it.", prayer::NEAREST_MAX_KM),
+        None => String::new(),
+    };
+    ui.c.text(&line, Rect::new(area.x, r.bottom() + 6.0, area.w, 18.0), &dim);
+    if b.clicked {
+        place_point(st, point);
+    }
+}
+
 /// Whose times and Hijri dates: Kemenag's or Muhammadiyah's (KHGT), with a
 /// line on what the choice changes.
 fn follow_row(ui: &mut Ui, st: &mut AppState, r: Rect) {
@@ -515,10 +578,12 @@ fn follow_row(ui: &mut Ui, st: &mut AppState, r: Rect) {
     }
 }
 
-/// A place picked by hand: it stays until changed (no following the location).
+/// A place picked by hand: it stays until changed (no following the
+/// location), with its own reference point.
 fn choose(st: &mut AppState, place: Place) {
     st.settings.prayer.follow_location = false;
-    set_place(st, place);
+    set_place(st, place, None);
+    st.settings.prayer.exact = false;
     close(st);
 }
 
@@ -526,6 +591,8 @@ fn close(st: &mut AppState) {
     st.prayer.picking = false;
     st.prayer.query.clear();
     st.prayer.found = None;
+    // Coordinates still being looked up go with the picker.
+    drop_typed(st);
     // The picker's city files go; a location's squares stay until it's placed.
     st.prayer.cities.retain(|f, _| f.starts_with("near/"));
     st.cmd(Command::BlurText);
@@ -533,51 +600,73 @@ fn close(st: &mut AppState) {
 
 /// `place` becomes the place the times are for, as it is, and is saved by
 /// its id (a city abroad also as its own few lines, so it comes back
-/// without going online).
-pub fn set_place(st: &mut AppState, place: Place) {
-    if st.prayer.place.as_ref().map(|p| &p.id) != Some(&place.id) {
+/// without going online). `point` is the person's own point there, if one is
+/// to be kept with it.
+pub fn set_place(st: &mut AppState, place: Place, point: Option<(f64, f64)>) {
+    let was = st.prayer_point();
+    let new_place = st.prayer.place.as_ref().map(|p| &p.id) != Some(&place.id);
+    if new_place {
         crate::pinfo!("prayer: times for {}", place.id);
-        // A new place: prayer times that passed there don't ring now.
-        st.prayer.handled_until = Some(st.prayer_now());
     }
     st.settings.prayer.place = Some(place.id.clone());
     st.settings.prayer.world_place = place.world_lines.clone();
+    st.settings.prayer.point = point;
     st.prayer.place = Some(place);
     st.prayer.suggested = false;
+    // A new place or point: prayer times that passed there don't ring now.
+    if new_place || st.prayer_point() != was {
+        st.prayer.handled_until = Some(st.prayer_now());
+    }
     st.cmd(Command::SaveSettings);
 }
 
-/// Where Windows says the PC is, while following the location:
-/// the nearest of Kemenag's places when one is close, else the nearest of
-/// those and the world's cities in the squares around, once they're here
-/// ([`cities_came`]). The point stays in memory only.
-pub fn located(st: &mut AppState, lat: f64, lng: f64) {
+/// Where Windows says the PC is, good to `metres`, while following the
+/// location. The point is saved only with Exact location on.
+pub fn located(st: &mut AppState, lat: f64, lng: f64, metres: f64) {
+    find_place(st, Fix { lat, lng, files: Vec::new(), accurate: prayer::accurate_enough(metres) }, false);
+}
+
+/// Coordinates typed in the picker: the place nearest them, found as for
+/// Windows' location, and they become the exact point.
+pub fn place_point(st: &mut AppState, (lat, lng): (f64, f64)) {
+    find_place(st, Fix { lat, lng, files: Vec::new(), accurate: true }, true);
+}
+
+/// The place for a point: the nearest of Kemenag's places when one is close,
+/// else the nearest of those and the world's cities in the squares around,
+/// once they're here ([`cities_came`]). `by_hand`: typed in the picker.
+fn find_place(st: &mut AppState, mut fix: Fix, by_hand: bool) {
     let Some(list) = st.prayer.places.clone() else { return };
+    let (lat, lng) = (fix.lat, fix.lng);
     let Some((home, km)) = list.nearest(lat, lng).map(|(p, km)| (p.clone(), km)) else { return };
     if km <= prayer::KEMENAG_NEAR_KM {
-        settle(st, Some((home, km)));
+        settle(st, Some((home, km)), &fix, by_hand);
         return;
     }
     // The same spot as the last time it went online: the same place.
     if let Some((la, lo, found)) = st.prayer.last_fix.clone() {
         if prayer::distance_km(la, lo, lat, lng) < 1.0 {
-            settle(st, found);
+            settle(st, found, &fix, by_hand);
             return;
         }
     }
-    let files = world::files_near(lat, lng, km.min(prayer::NEAREST_MAX_KM));
-    for f in &files {
-        if !st.prayer.cities.contains_key(f) {
+    fix.files = world::files_near(lat, lng, km.min(prayer::NEAREST_MAX_KM));
+    for f in &fix.files {
+        if !matches!(st.prayer.cities.get(f), Some(CityFile::Asking | CityFile::Here(_))) {
             st.prayer.cities.insert(f.clone(), CityFile::Asking);
             st.cmd(Command::GetCities(f.clone()));
         }
     }
-    st.prayer.fix = Some((lat, lng, files));
-    place_fix(st);
+    if by_hand {
+        st.prayer.typed = Some(Typed::Looking(fix));
+    } else {
+        st.prayer.fix = Some(fix);
+    }
+    place_fix(st, by_hand);
 }
 
 /// One of the online city files came (or couldn't): the picker searches
-/// again with it, and a location waiting for its squares may be placed.
+/// again with it, and a point waiting for its squares may be placed.
 /// A file nobody wants any more (the picker closed) is dropped.
 pub fn cities_came(st: &mut AppState, file: String, got: Result<World, String>) {
     let Some(slot) = st.prayer.cities.get_mut(&file) else { return };
@@ -586,45 +675,103 @@ pub fn cities_came(st: &mut AppState, file: String, got: Result<World, String>) 
         Err(_) => CityFile::Failed,
     };
     st.prayer.found = None;
-    place_fix(st);
+    // Coordinates typed come last: they have the say over a location.
+    place_fix(st, false);
+    place_fix(st, true);
 }
 
-/// The waiting location's place, once all its squares are here; offline,
-/// the place stays as it was (the next location asks again).
-fn place_fix(st: &mut AppState) {
-    let Some((lat, lng, files)) = st.prayer.fix.clone() else { return };
-    let got: Vec<Option<CityFile>> = files.iter().map(|f| st.prayer.cities.get(f).cloned()).collect();
+/// The place of a waiting location (or `by_hand`, of typed coordinates),
+/// once all its squares are here; offline, the place stays as it was (the
+/// next location, or Enter, asks again).
+fn place_fix(st: &mut AppState, by_hand: bool) {
+    let waiting = match (by_hand, &st.prayer.typed) {
+        (true, Some(Typed::Looking(fix))) => Some(fix.clone()),
+        (true, _) => None,
+        (false, _) => st.prayer.fix.clone(),
+    };
+    let Some(fix) = waiting else { return };
+    let got: Vec<Option<CityFile>> = fix.files.iter().map(|f| st.prayer.cities.get(f).cloned()).collect();
     if got.iter().any(|c| matches!(c, Some(CityFile::Asking))) {
         return;
     }
-    st.prayer.fix = None;
-    for f in &files {
-        st.prayer.cities.remove(f);
+    if by_hand {
+        st.prayer.typed = None;
+    } else {
+        st.prayer.fix = None;
     }
+    drop_squares(st, &fix.files);
     if got.iter().any(|c| !matches!(c, Some(CityFile::Here(_)))) {
-        st.prayer.locate = Locate::Offline;
+        if by_hand {
+            st.prayer.typed = Some(Typed::Offline(fix.lat, fix.lng));
+        } else {
+            st.prayer.locate = Locate::Offline;
+        }
         return;
     }
     let Some(list) = st.prayer.places.clone() else { return };
     let squares: Vec<&World> = got.iter().filter_map(|c| if let Some(CityFile::Here(w)) = c { Some(&**w) } else { None }).collect();
-    let found = prayer::nearest(&list, &squares, lat, lng);
-    st.prayer.last_fix = Some((lat, lng, found.clone()));
-    settle(st, found);
+    let found = prayer::nearest(&list, &squares, fix.lat, fix.lng);
+    st.prayer.last_fix = Some((fix.lat, fix.lng, found.clone()));
+    settle(st, found, &fix, by_hand);
 }
 
-/// The nearest place becomes the place while following the location, unless
-/// it's too far away to use.
-fn settle(st: &mut AppState, nearest: Option<(Place, f64)>) {
-    let Some((place, km)) = nearest else { return };
-    st.prayer.locate = if km > prayer::NEAREST_MAX_KM {
-        crate::pinfo!("prayer: the nearest listed place is {km:.0} km away");
-        Locate::Far { km }
-    } else {
-        if st.settings.prayer.follow_location && st.settings.prayer.place.as_deref() != Some(place.id.as_str()) {
-            set_place(st, place);
+/// Coordinates typed are forgotten, and the squares they waited for.
+fn drop_typed(st: &mut AppState) {
+    if let Some(Typed::Looking(fix)) = st.prayer.typed.take() {
+        drop_squares(st, &fix.files);
+    }
+}
+
+/// These squares' files go, but for those another point still waits for.
+fn drop_squares(st: &mut AppState, files: &[String]) {
+    for f in files {
+        let location = st.prayer.fix.as_ref().is_some_and(|x| x.files.contains(f));
+        let typed = matches!(&st.prayer.typed, Some(Typed::Looking(x)) if x.files.contains(f));
+        if !location && !typed {
+            st.prayer.cities.remove(f);
         }
-        Locate::Found { km }
+    }
+}
+
+/// The nearest place becomes the place, unless it's too far away to use.
+/// Windows' location only while following it, its point kept with Exact
+/// location on; coordinates typed (`by_hand`) stop the following and are the
+/// exact point.
+fn settle(st: &mut AppState, nearest: Option<(Place, f64)>, fix: &Fix, by_hand: bool) {
+    let Some((place, km)) = nearest else { return };
+    let far = km > prayer::NEAREST_MAX_KM;
+    if far {
+        crate::pinfo!("prayer: the nearest listed place is {km:.0} km away");
+    }
+    if by_hand {
+        if far {
+            st.prayer.typed = Some(Typed::Far(fix.lat, fix.lng));
+            return;
+        }
+        st.settings.prayer.follow_location = false;
+        st.settings.prayer.exact = true;
+        set_place(st, place, Some((fix.lat, fix.lng)));
+        close(st);
+        return;
+    }
+    if far {
+        st.prayer.locate = Locate::Far { km };
+        return;
+    }
+    st.prayer.locate = Locate::Found { km };
+    if !st.settings.prayer.follow_location {
+        return;
+    }
+    let same = st.settings.prayer.place.as_deref() == Some(place.id.as_str());
+    let kept = st.settings.prayer.point.filter(|_| same);
+    let new = (st.settings.prayer.exact && fix.accurate).then(|| prayer::round_point((fix.lat, fix.lng)));
+    let point = match (kept, new) {
+        (Some(old), Some(new)) if prayer::distance_km(old.0, old.1, new.0, new.1) < POINT_MOVE_KM => Some(old),
+        (old, new) => new.or(old),
     };
+    if !same || point != st.settings.prayer.point {
+        set_place(st, place, point);
+    }
 }
 
 /// The prayers' names as the island says them (`It's time for Ashar`).
@@ -640,6 +787,126 @@ pub fn iqomah_title(p: Prayer) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use poni_core::prayer::PlaceList;
+    use poni_core::settings::Settings;
+    use poni_core::store::Store;
+
+    /// Monas, Jakarta.
+    const MONAS: (f64, f64) = (-6.1754, 106.8272);
+    /// The middle of the Atlantic: no listed place anywhere near.
+    const OCEAN: (f64, f64) = (0.0, -30.0);
+
+    /// Prayer times with their places read, the location followed.
+    fn state() -> AppState {
+        let mut st = AppState::new(Settings::default(), Store::default());
+        let list = PlaceList::parse(include_str!("../../../../addons/sholat/places.json")).unwrap();
+        st.prayer.places = Some(Arc::new(list));
+        st
+    }
+
+    /// The place's id, whether the exact point is on, and the point kept.
+    fn kept(st: &AppState) -> (Option<&str>, bool, Option<(f64, f64)>) {
+        let p = &st.settings.prayer;
+        (p.place.as_deref(), p.exact, p.point)
+    }
+
+    /// Answer every city file asked for.
+    fn answer(st: &mut AppState, got: fn() -> Result<World, String>) {
+        let files: Vec<String> = st.prayer.cities.keys().cloned().collect();
+        assert!(!files.is_empty(), "no city file was asked for");
+        for f in files {
+            cities_came(st, f, got());
+        }
+    }
+
+    #[test]
+    fn typed_coordinates_become_the_exact_point_of_the_nearest_place() {
+        let mut st = state();
+        st.prayer.picking = true;
+        place_point(&mut st, MONAS);
+        assert_eq!(kept(&st), (Some("jakarta"), true, Some(MONAS)));
+        assert!(!st.settings.prayer.follow_location && !st.prayer.picking);
+        let site = st.prayer_site().unwrap();
+        assert_eq!((site.lat, site.lng), MONAS);
+        assert_eq!(st.prayer.handled_until, Some(st.prayer_now()));
+        // A location that answers late doesn't take its place.
+        located(&mut st, -6.9, 107.6167, 30.0);
+        assert_eq!(kept(&st), (Some("jakarta"), true, Some(MONAS)));
+        // A city from the list comes with its own point.
+        let bandung = st.prayer.places.as_ref().unwrap().find("bandung").unwrap().clone();
+        choose(&mut st, bandung);
+        assert_eq!(kept(&st), (Some("bandung"), false, None));
+        assert_eq!(st.prayer_point(), Some((st.prayer.place.as_ref().unwrap().lat, st.prayer.place.as_ref().unwrap().lng)));
+    }
+
+    #[test]
+    fn following_saves_the_point_only_with_exact_location_on() {
+        let mut st = state();
+        let (lat, lng) = MONAS;
+        located(&mut st, lat, lng, 30.0);
+        assert_eq!(kept(&st), (Some("jakarta"), false, None));
+
+        st.settings.prayer.exact = true;
+        located(&mut st, lat, lng, 30.0);
+        assert_eq!(kept(&st), (Some("jakarta"), true, Some(MONAS)));
+        // About 110 m on: the same point, and nothing to write.
+        st.cmds.clear();
+        located(&mut st, lat + 0.001, lng, 30.0);
+        assert_eq!((kept(&st).2, st.cmds.len()), (Some(MONAS), 0));
+        // About 1.1 km on.
+        located(&mut st, lat + 0.01, lng, 30.0);
+        let moved = Some(prayer::round_point((lat + 0.01, lng)));
+        assert_eq!(kept(&st).2, moved);
+        // A coarse fix keeps the point of the same place...
+        located(&mut st, lat + 0.03, lng, 50_000.0);
+        assert_eq!(kept(&st).2, moved);
+        // ...and brings none to a new one.
+        located(&mut st, -6.9, 107.6167, 50_000.0);
+        assert_eq!(kept(&st), (Some("bandung"), true, None));
+        // Off, a new place drops the point too.
+        located(&mut st, lat, lng, 30.0);
+        st.settings.prayer.exact = false;
+        assert_eq!(kept(&st).2, Some(MONAS), "kept while off, for switching on again");
+        located(&mut st, -6.9, 107.6167, 30.0);
+        assert_eq!(kept(&st), (Some("bandung"), false, None));
+    }
+
+    #[test]
+    fn typed_coordinates_change_nothing_until_their_place_is_found() {
+        let mut st = state();
+        let before = st.settings.prayer.clone();
+        place_point(&mut st, OCEAN);
+        assert!(matches!(st.prayer.typed, Some(Typed::Looking(_))));
+        assert_eq!(st.settings.prayer, before);
+        answer(&mut st, || Err("offline".into()));
+        assert_eq!(st.prayer.typed, Some(Typed::Offline(OCEAN.0, OCEAN.1)));
+        assert!(st.prayer.cities.is_empty() && st.prayer.locate == Locate::Idle);
+        // Asked again, and this time there's simply no city near.
+        place_point(&mut st, OCEAN);
+        answer(&mut st, || Ok(World::empty()));
+        assert_eq!(st.prayer.typed, Some(Typed::Far(OCEAN.0, OCEAN.1)));
+        assert_eq!(st.settings.prayer, before);
+    }
+
+    #[test]
+    fn a_location_and_typed_coordinates_waiting_together_each_get_their_answer() {
+        let mut st = state();
+        located(&mut st, OCEAN.0, OCEAN.1, 30.0);
+        place_point(&mut st, OCEAN);
+        assert!(st.prayer.fix.is_some() && matches!(st.prayer.typed, Some(Typed::Looking(_))));
+        // The picker closed: the typed point goes, the location still waits.
+        close(&mut st);
+        assert!(st.prayer.typed.is_none() && st.prayer.fix.is_some() && !st.prayer.cities.is_empty());
+        answer(&mut st, || Ok(World::empty()));
+        assert!(st.prayer.fix.is_none() && st.prayer.cities.is_empty());
+        assert!(matches!(st.prayer.locate, Locate::Far { .. }));
+        // Both waiting on the same squares: neither loses them to the other.
+        located(&mut st, OCEAN.0, OCEAN.1, 30.0);
+        st.prayer.last_fix = None;
+        place_point(&mut st, OCEAN);
+        answer(&mut st, || Ok(World::empty()));
+        assert!(st.prayer.fix.is_none() && matches!(st.prayer.typed, Some(Typed::Far(..))));
+    }
 
     #[test]
     fn counts_down_in_hours_minutes_and_seconds() {

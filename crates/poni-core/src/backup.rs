@@ -79,6 +79,20 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_carries_the_exact_point() {
+        let mut s = Settings::default();
+        s.prayer.place = Some("jakarta".into());
+        s.prayer.exact = true;
+        s.prayer.point = Some((-6.1754, 106.8272));
+        let b = read(&make(&s, &Store::default(), 99).unwrap()).unwrap();
+        assert_eq!(b.settings.prayer, s.prayer);
+        // A point that isn't one is dropped, not the whole file.
+        let odd = make(&s, &Store::default(), 99).unwrap().replace("-6.1754", "\"south\"");
+        let b = read(&odd).unwrap();
+        assert_eq!((b.settings.prayer.point, b.settings.prayer.exact, b.settings.prayer.place.as_deref()), (None, true, Some("jakarta")));
+    }
+
+    #[test]
     fn a_backup_comes_back_whole() {
         let mut s = Settings::default();
         s.music_clock = !s.music_clock;

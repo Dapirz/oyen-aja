@@ -362,6 +362,7 @@ pub enum Key {
     PrayerCountdown,
     PrayerPause,
     PrayerFollow,
+    PrayerExact,
     PrayerCalendar,
     SettingsFile,
     DataFolder,
@@ -735,6 +736,12 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             if p.syuruq {
                 syuruq.push(item(Key::SyuruqBefore, "Also before it", Some("A notice ahead of sunrise"), Ctl::Choice(names(&SYURUQ_BEFORE), chosen(&SYURUQ_BEFORE, p.syuruq_before_min))));
             }
+            // With no point yet, what gives it one.
+            let exact_sub = match (p.exact && p.point.is_none(), p.follow_location) {
+                (false, _) => "Times for your own point, not the city's",
+                (true, false) => "Follow your location, or paste coordinates on the Prayer page",
+                (true, true) => "No close location yet: paste coordinates on the Prayer page",
+            };
             vec![
                 Block::Group(
                     Some("Times and Hijri dates"),
@@ -761,8 +768,14 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                         .chain(std::iter::once(switch(Key::IqomahFriday, "Dzuhur on Fridays", Some("Off: Jumat has no countdown"), p.iqomah_friday)))
                         .collect(),
                 ),
-                Block::Group(Some("Place"), vec![switch(Key::PrayerFollow, "Follow my location", Some("Windows' location picks the nearest place"), p.follow_location)]),
-                Block::Note("Pick a place by hand on the island's Prayer page."),
+                Block::Group(
+                    Some("Place"),
+                    vec![
+                        switch(Key::PrayerFollow, "Follow my location", Some("Windows' location picks the nearest place"), p.follow_location),
+                        switch(Key::PrayerExact, "Exact location", Some(exact_sub), p.exact),
+                    ],
+                ),
+                Block::Note("Pick a place, or paste coordinates from a map, on the island's Prayer page."),
             ]
         }
         Section::About => vec![
@@ -1006,6 +1019,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         },
         Key::PrayerPause => s.prayer.pause_music = !s.prayer.pause_music,
         Key::PrayerFollow => s.prayer.follow_location = !s.prayer.follow_location,
+        Key::PrayerExact => s.prayer.exact = !s.prayer.exact,
         Key::PrayerCalendar => match act {
             Act::Pick(i) if i < FOLLOWS.len() => s.prayer.follow = FOLLOWS[i].0,
             _ => return,

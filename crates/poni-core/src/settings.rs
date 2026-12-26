@@ -385,6 +385,15 @@ pub struct PrayerSettings {
     /// Let Windows' location pick the nearest place, and pick again when the
     /// PC moves. Picking a place by hand turns this off.
     pub follow_location: bool,
+    /// Work the times out at the person's own point (`point`) instead of the
+    /// place's reference point. The name, clock, method and angles stay the
+    /// place's either way.
+    pub exact: bool,
+    /// That point (latitude, longitude, degrees). It belongs to the chosen
+    /// `place`: a place taken without a point clears it. Kept while `exact`
+    /// is off, so switching it on again brings it back.
+    #[serde(deserialize_with = "point_or_none")]
+    pub point: Option<(f64, f64)>,
     pub sound: PrayerSound,
     /// Minutes before each prayer the island counts down (0 = no countdown).
     pub remind_before_min: u32,
@@ -403,7 +412,22 @@ pub struct PrayerSettings {
     pub follow: PrayerFollow,
 }
 
+/// A `point` that isn't two numbers reads as none, so the rest of the prayer
+/// settings stay (the lenient loader would put all of them back).
+fn point_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<(f64, f64)>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(match value.as_array().map(Vec::as_slice) {
+        Some([lat, lng]) => lat.as_f64().zip(lng.as_f64()),
+        _ => None,
+    })
+}
+
 impl PrayerSettings {
+    /// The person's own point while Exact location is on, if it is one.
+    pub fn exact_point(&self) -> Option<(f64, f64)> {
+        self.point.filter(|&(lat, lng)| self.exact && crate::prayer::world::on_earth(lat, lng))
+    }
+
     /// Each prayer's wait for its iqomah, as `prayer` counts it.
     pub fn iqomah_wait(&self) -> crate::prayer::IqomahWait {
         crate::prayer::IqomahWait { minutes: self.iqomah_min, friday: self.iqomah_friday }
@@ -421,6 +445,8 @@ impl Default for PrayerSettings {
             place: None,
             world_place: None,
             follow_location: true,
+            exact: false,
+            point: None,
             sound: PrayerSound::Tone,
             remind_before_min: 10,
             iqomah_min: [10; 5],
@@ -618,6 +644,10 @@ impl Settings {
         p.long_break_min = p.long_break_min.clamp(1, 120);
         p.long_every = p.long_every.min(12);
         self.prayer.remind_before_min = self.prayer.remind_before_min.min(60);
+        // The point goes with its place, and only one on the Earth is one.
+        if self.prayer.place.is_none() || self.prayer.point.is_some_and(|(lat, lng)| !crate::prayer::world::on_earth(lat, lng)) {
+            self.prayer.point = None;
+        }
         self.prayer.syuruq_before_min = self.prayer.syuruq_before_min.min(60);
         for m in &mut self.prayer.iqomah_min {
             *m = (*m).min(60);
@@ -736,6 +766,36 @@ mod tests {
         let m: Settings = serde_json::from_str(r#"{"prayer":{"follow":"muhammadiyah"}}"#).unwrap();
         assert_eq!(m.prayer.follow, PrayerFollow::Muhammadiyah);
         assert!(serde_json::to_string(&m).unwrap().contains(r#""follow":"muhammadiyah""#));
+    }
+
+    #[test]
+    fn exact_location_is_off_until_switched_on_and_its_point_goes_with_the_place() {
+        let p = Settings::default().prayer;
+        assert_eq!((p.exact, p.point), (false, None));
+        let old: Settings = serde_json::from_str(r#"{"prayer":{"place":"jakarta"}}"#).unwrap();
+        assert_eq!((old.prayer.exact, old.prayer.point), (false, None), "settings from before it read as before");
+
+        let text = r#"{"prayer":{"place":"jakarta","exact":true,"point":[-6.1754,106.8272]}}"#;
+        let s: Settings = serde_json::from_str(text).unwrap();
+        let s = s.sanitized();
+        assert_eq!(s.prayer.exact_point(), Some((-6.1754, 106.8272)));
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.prayer, s.prayer);
+        // Off, the point is kept and not used.
+        let mut off = s.clone();
+        off.prayer.exact = false;
+        assert_eq!((off.sanitized().prayer.point, back.prayer.point), (Some((-6.1754, 106.8272)), Some((-6.1754, 106.8272))));
+
+        // A point that isn't one goes alone: the other choices stay.
+        for bad in [r#""here""#, "true", "7", "[1]", "[1,2,3]", r#"["a","b"]"#, "{}", "null", "[95.0,10.0]", "[1.0,200.0]"] {
+            let text = format!(r#"{{"prayer":{{"place":"jakarta","exact":true,"sound":"adzan","point":{bad}}}}}"#);
+            let s: Settings = serde_json::from_str::<Settings>(&text).unwrap().sanitized();
+            assert_eq!((s.prayer.point, s.prayer.exact_point()), (None, None), "{bad}");
+            assert_eq!((s.prayer.place.as_deref(), s.prayer.exact, s.prayer.sound), (Some("jakarta"), true, PrayerSound::Adzan), "{bad}");
+        }
+        // Without a place there's nothing for a point to belong to.
+        let s: Settings = serde_json::from_str(r#"{"prayer":{"exact":true,"point":[-6.1754,106.8272]}}"#).unwrap();
+        assert_eq!(s.sanitized().prayer.point, None);
     }
 
     #[test]

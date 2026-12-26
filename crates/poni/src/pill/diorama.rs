@@ -268,11 +268,11 @@ struct SunKey {
 /// When the sun rises and sets, in minutes of this computer's day: at the
 /// Prayer times add-on's place when it has one, else six to six.
 fn sun(st: &AppState) -> (f32, f32) {
-    let Some(place) = st.prayer.place.as_ref().filter(|_| st.prayer_on()) else { return HOUSE_DAY };
+    let Some((lat, lng)) = st.prayer_point().filter(|_| st.prayer_on()) else { return HOUSE_DAY };
     // This computer's clock against UTC, to the minute.
     let local = st.local.hour as i64 * 3600 + st.local.minute as i64 * 60 + st.local.second as i64;
     let ahead = (((local - st.unix.rem_euclid(86_400)) as f64 / 60.0).round() as i64 * 60 + 43_200).rem_euclid(86_400) - 43_200;
-    let key = SunKey { lat: place.lat.to_bits(), lng: place.lng.to_bits(), follow: st.settings.prayer.follow, quarter: st.prayer_now().div_euclid(900), ahead };
+    let key = SunKey { lat: lat.to_bits(), lng: lng.to_bits(), follow: st.settings.prayer.follow, quarter: st.prayer_now().div_euclid(900), ahead };
     if let Some((_, times)) = SUN.with(|s| s.get()).filter(|(k, _)| *k == key) {
         return times;
     }

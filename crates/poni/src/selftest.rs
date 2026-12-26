@@ -259,6 +259,9 @@ fn seed_notifications(st: &mut AppState, scene: Scene) {
 /// real lists arrive with the add-on's download; these few places are
 /// copied from them).
 fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
+    // No scene keeps the point another one placed.
+    st.settings.prayer.exact = false;
+    st.settings.prayer.point = None;
     let on = matches!(
         scene,
         Scene::Page(PageKind::Prayer)
@@ -276,6 +279,7 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
             | Scene::CountdownMusic
             | Scene::AdzanMusic
             | Scene::PrayerLong
+            | Scene::PrayerPickerPoint
     );
     if !on {
         st.prayer = PrayerState::default();
@@ -293,15 +297,18 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
     // The website's "ed" file, as if it had come.
     st.prayer.cities = [("ed".to_string(), CityFile::Here(std::sync::Arc::new(world)))].into();
     st.prayer.found = None;
+    st.prayer.typed = None;
     st.settings.prayer.follow_location = scene != Scene::PrayerWorld;
     st.prayer.suggested = false;
     st.prayer.locate = Locate::Found { km: 2.0 };
     st.prayer.located_at = Some(st.unix);
     st.settings.prayer.follow = if scene == Scene::PrayerMuhammadiyah { PrayerFollow::Muhammadiyah } else { PrayerFollow::Kemenag };
-    st.prayer.picking = matches!(scene, Scene::PrayerPicker | Scene::PrayerPickerWorld | Scene::PrayerPickerFollow);
+    st.prayer.picking = matches!(scene, Scene::PrayerPicker | Scene::PrayerPickerWorld | Scene::PrayerPickerFollow | Scene::PrayerPickerPoint);
     st.prayer.query = match scene {
         Scene::PrayerPicker => "band".into(),
         Scene::PrayerPickerWorld => "edin".into(),
+        // Monas, Jakarta, as a map gives it.
+        Scene::PrayerPickerPoint => "-6.1754, 106.8272".into(),
         _ => String::new(),
     };
     let site = st.prayer_site().expect("the place's site");
@@ -501,6 +508,8 @@ enum Scene {
     /// Prayer times: the countdown's longest words, "Maghrib in 11:59",
     /// whole in a pill a little wider.
     PrayerLong,
+    /// Prayer times: the place picker, coordinates typed: their one row.
+    PrayerPickerPoint,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -566,7 +575,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 76] = [
+const SCENES: [Scene; 77] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -670,6 +679,8 @@ const SCENES: [Scene; 76] = [
     Scene::PrayerLong,
     Scene::OutputHud,
     Scene::FocusIdle,
+    // Coordinates typed in the place picker.
+    Scene::PrayerPickerPoint,
 ];
 
 impl Scene {
@@ -685,6 +696,7 @@ impl Scene {
             Scene::BluetoothHud => "bluetooth-hud".into(),
             Scene::OutputHud => "output-hud".into(),
             Scene::FocusIdle => "page-focus-idle".into(),
+            Scene::PrayerPickerPoint => "page-prayer-picker-point".into(),
             Scene::Page(p) => format!("page-{}", p.key()),
             Scene::ShelfDrop => "page-shelf-drop".into(),
             Scene::ShelfEmpty => "page-shelf-empty".into(),
@@ -761,7 +773,7 @@ impl Scene {
             | Scene::SettingsAsideStay => Some(PageKind::Settings),
             Scene::AddonsDownloading | Scene::AddonsOn | Scene::AddonsOffline | Scene::AddonsFailed => Some(PageKind::Addons),
             Scene::JaOffer | Scene::JaGetting => Some(PageKind::Media),
-            Scene::PrayerPicker | Scene::PrayerPickerWorld | Scene::PrayerWorld | Scene::PrayerMuhammadiyah | Scene::PrayerPickerFollow => Some(PageKind::Prayer),
+            Scene::PrayerPicker | Scene::PrayerPickerWorld | Scene::PrayerWorld | Scene::PrayerMuhammadiyah | Scene::PrayerPickerFollow | Scene::PrayerPickerPoint => Some(PageKind::Prayer),
             Scene::ScriptReading => Some(PageKind::Script),
             Scene::NotifyAsk | Scene::NotifyNoPackage => Some(PageKind::Notifications),
             Scene::IslandOpenAtEdge | Scene::LyricsOther | Scene::LyricsOtherLooking | Scene::LyricsBrowse => Some(PageKind::Media),
@@ -2826,6 +2838,15 @@ impl SelfTest {
             let label = app.st.ping_label().map(|(l, _)| l).unwrap_or_default();
             checks.push(check("ping", label == "23 ms", format!("\"{label}\"")));
         }
+        if scene == Scene::PrayerPickerPoint {
+            // One row for the coordinates, and no city file asked for them
+            // (only "ed", which the scene came with).
+            let row = app.selftest_hit_center(wid("prayer.point")).is_some();
+            let asked = app.st.prayer.cities.keys().filter(|k| *k != "ed").count();
+            let found = app.st.prayer.found.as_ref().map_or(0, |f| f.1.len());
+            checks.push(check("point-row", row && asked == 0 && found == 0, format!("row {row}, {asked} city files asked for, {found} cities found")));
+            checks.push(point_times_check(&mut app.st));
+        }
         if scene == Scene::TaskDuePicker {
             let at = app.selftest_hit_center(crate::ui::wid_n("tasks.pick.quick", 1));
             checks.push(check("due-picker", at.is_some(), format!("Tomorrow {}", if at.is_some() { "there" } else { "missing" })));
@@ -3462,6 +3483,32 @@ fn pill_checks(frame: &Frame, body: Rect, scale: f32, shadow: [u8; 3], checks: &
 
 /// The media-lyric scene's premise: music plays and the song is inside a
 /// synced line that has words.
+/// The coordinates typed, placed as a click on their row would: the nearest
+/// listed place is taken, and the times are worked out at the point itself.
+/// Run after the scene's picture; the settings are put back.
+fn point_times_check(st: &mut AppState) -> Check {
+    let before = st.settings.prayer.clone();
+    let Some(typed) = poni_core::prayer::parse_point(&st.prayer.query) else { return check("point-times", false, "the query isn't a point") };
+    let queued = st.cmds.len();
+    crate::pages::prayer::place_point(st, typed);
+    st.cmds.truncate(queued);
+    let day = st.prayer_site().map(|s| s.local_day(st.prayer_now()));
+    let dzuhur = |st: &AppState| Some(poni_core::prayer::day_times(&st.prayer_site()?, day?)?.dzuhur);
+    let p = &st.settings.prayer;
+    let placed = p.exact && !p.follow_location && p.point == Some(typed) && p.place.as_deref() == Some("jakarta") && !st.prayer.picking;
+    let at = st.prayer_site().is_some_and(|s| (s.lat, s.lng) == typed);
+    // The city's own Dzuhur, then a quarter of a degree west of it: a minute later.
+    st.settings.prayer.exact = false;
+    let city = dzuhur(st);
+    let lng = st.prayer.place.as_ref().map_or(0.0, |p| p.lng);
+    st.settings.prayer.exact = true;
+    st.settings.prayer.point = Some((typed.0, lng - 0.25));
+    let west = dzuhur(st);
+    let later = city.zip(west).map(|(a, b)| b - a);
+    st.settings.prayer = before;
+    check("point-times", placed && at && later == Some(60), format!("placed {placed}, the times at the point {at}, Dzuhur 0.25 degrees west {later:?} s later"))
+}
+
 fn lyric_line_check(st: &AppState) -> Check {
     let Some(m) = st.media.as_ref().filter(|m| m.is_playing()) else {
         return check("lyric-line", false, "no music playing");

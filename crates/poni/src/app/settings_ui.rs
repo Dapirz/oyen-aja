@@ -299,7 +299,7 @@ impl App {
             }
         }
         self.st.pomodoro.cfg = self.st.settings.pomodoro.clone();
-        // Prayer times: off stops it at once; a new place, or following the location again.
+        // Prayer times: off stops it at once; a new place or point, or following the location again.
         let prayer_id = poni_core::addons::PRAYER_TIMES.id;
         if before.addon_on(prayer_id) && !self.st.settings.addon_on(prayer_id) {
             self.prayer_off();
@@ -307,7 +307,15 @@ impl App {
         if before.prayer.place != self.st.settings.prayer.place {
             self.resolve_prayer_place();
         }
-        if !before.prayer.follow_location && self.st.settings.prayer.follow_location && self.st.prayer_on() {
+        let p = &self.st.settings.prayer;
+        let follows = !before.prayer.follow_location && p.follow_location;
+        // Exact location switched on while following: the point is asked for.
+        let exact = !before.prayer.exact && p.exact && p.follow_location;
+        // The point the times are for moved: times already past there don't ring.
+        if (before.prayer.exact, before.prayer.point) != (p.exact, p.point) {
+            self.st.prayer.handled_until = Some(self.st.prayer_now());
+        }
+        if (follows || exact) && self.st.prayer_on() {
             self.locate();
         }
         // An add-on switched on downloads its files; off deletes them.

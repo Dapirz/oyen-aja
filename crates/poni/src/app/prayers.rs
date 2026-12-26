@@ -77,14 +77,15 @@ impl App {
     }
 
     /// The nearest listed place becomes the place, while following the
-    /// location (`pages::prayer::located`). The point is never saved.
+    /// location (`pages::prayer::located`). The point is saved only with
+    /// Exact location on.
     pub(super) fn on_located(&mut self, found: services::location::Located) {
         use services::location::Located;
         match found {
             Located::Denied => self.st.prayer.locate = Locate::Denied,
             Located::Unknown => self.st.prayer.locate = Locate::Unknown,
             // Kemenag's places, or the world's cities around it (looked up online).
-            Located::At(lat, lng) => pages::prayer::located(&mut self.st, lat, lng),
+            Located::At(lat, lng, metres) => pages::prayer::located(&mut self.st, lat, lng, metres),
         }
     }
 

@@ -3,8 +3,10 @@
 //! thread. Windows decides how (Wi-Fi, GPS where there is one) and whether
 //! Oyenza Studio may ask (Settings › Privacy & security › Location).
 //!
-//! The point only picks the nearest place in the add-on's list (the app
-//! does that as soon as it arrives); it is never stored or sent anywhere.
+//! The point picks the nearest place in the add-on's list (the app does that
+//! as soon as it arrives). With Exact location on, a point Windows is sure of
+//! to within a few kilometres is also saved in the settings, for the times to
+//! be worked out at it. It is never sent anywhere or written to the log.
 
 use crate::events::{AppEvent, EventSink};
 use crate::services::http::MtaGuard;
@@ -19,8 +21,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// What asking Windows for the PC's location came to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Located {
-    /// Latitude and longitude, degrees.
-    At(f64, f64),
+    /// Latitude and longitude, degrees, and how far off they may be, metres
+    /// (infinite when Windows doesn't say).
+    At(f64, f64, f64),
     /// Location is off for this PC, or for desktop apps / Oyenza Studio.
     Denied,
     /// Windows couldn't say where the PC is (no Wi-Fi around, no service).
@@ -66,8 +69,9 @@ fn ask() -> Located {
         Err(ACCESS_DENIED) => return Located::Denied,
         Err(_) => return Located::Unknown,
     };
-    match pos.Coordinate().and_then(|c| c.Point()).and_then(|p| p.Position()) {
-        Ok(b) if b.Latitude.is_finite() && b.Longitude.is_finite() => Located::At(b.Latitude, b.Longitude),
+    let Ok(at) = pos.Coordinate() else { return Located::Unknown };
+    match at.Point().and_then(|p| p.Position()) {
+        Ok(b) if b.Latitude.is_finite() && b.Longitude.is_finite() => Located::At(b.Latitude, b.Longitude, at.Accuracy().unwrap_or(f64::INFINITY)),
         _ => Located::Unknown,
     }
 }

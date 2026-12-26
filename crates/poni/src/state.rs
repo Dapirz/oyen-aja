@@ -408,6 +408,36 @@ pub enum CityFile {
     Failed,
 }
 
+/// A point waiting for the world's squares around it, to find its place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fix {
+    pub lat: f64,
+    pub lng: f64,
+    /// The squares' files it needs.
+    pub files: Vec<String>,
+    /// Close enough to be kept as the exact point.
+    pub accurate: bool,
+}
+
+/// Coordinates typed in the place picker: being placed, or why they weren't.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Typed {
+    Looking(Fix),
+    /// The cities near them couldn't be looked up.
+    Offline(f64, f64),
+    /// Too far from every listed place.
+    Far(f64, f64),
+}
+
+impl Typed {
+    pub fn point(&self) -> (f64, f64) {
+        match self {
+            Typed::Looking(f) => (f.lat, f.lng),
+            &Typed::Offline(lat, lng) | &Typed::Far(lat, lng) => (lat, lng),
+        }
+    }
+}
+
 /// The Prayer times add-on's live state.
 #[derive(Clone, Debug, Default)]
 pub struct PrayerState {
@@ -417,9 +447,10 @@ pub struct PrayerState {
     /// picker's, dropped when it closes, and a location's squares, dropped
     /// once its place is found.
     pub cities: HashMap<String, CityFile>,
-    /// A location waiting for its squares: the point (never saved) and the
-    /// files it needs.
-    pub fix: Option<(f64, f64, Vec<String>)>,
+    /// A location waiting for its squares.
+    pub fix: Option<Fix>,
+    /// Coordinates typed in the picker, while they're placed.
+    pub typed: Option<Typed>,
     /// The last location that went online and the place it found: the next
     /// one within a kilometre takes it again without asking.
     pub last_fix: Option<(f64, f64, Option<(Place, f64)>)>,
@@ -769,10 +800,26 @@ impl AppState {
         self.addon(poni_core::addons::PRAYER_TIMES.id) == AddonStatus::Ready && self.prayer.places.is_some()
     }
 
+    /// The person's own point, while the times are for it: Exact location on
+    /// and a point kept with the chosen place (not with the time zone's
+    /// suggestion, which it doesn't belong to).
+    pub fn exact_point(&self) -> Option<(f64, f64)> {
+        self.settings.prayer.exact_point().filter(|_| !self.prayer.suggested)
+    }
+
+    /// The point the times and the qibla are for: the exact one, else the
+    /// place's own.
+    pub fn prayer_point(&self) -> Option<(f64, f64)> {
+        let place = self.prayer.place.as_ref()?;
+        Some(self.exact_point().unwrap_or((place.lat, place.lng)))
+    }
+
     /// The place the times are for, as the engine needs it, with the
-    /// person's choice of Kemenag's or Muhammadiyah's times.
+    /// person's choice of Kemenag's or Muhammadiyah's times, at
+    /// [`Self::prayer_point`].
     pub fn prayer_site(&self) -> Option<Site> {
-        self.prayer.place.as_ref().and_then(|p| p.site_for(self.settings.prayer.follow))
+        let site = self.prayer.place.as_ref()?.site_for(self.settings.prayer.follow)?;
+        Some(site.at(self.prayer_point()?))
     }
 
     /// The prayer whose countdown is due and its minutes left, unless its OK
